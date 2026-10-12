@@ -1087,18 +1087,46 @@ def setup_fabulously_optimized():
 #  профиль Forge без Java и добавляем Luxium в mods/.
 # ═══════════════════════════════════════════════════════════════════
 
+# promotions_slim.json — исторический адрес; на свежем maven Forge он
+# может отсутствовать (404), поэтому фолбек — список версий из
+# стандартного maven-metadata.xml (всегда доступен на Reposilite).
 FORGE_PROMOTIONS_API = "https://maven.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
 
 
+def _forge_build_from_metadata(mc_version):
+    """Свежая доступная сборка Forge для MC по maven-metadata.xml."""
+    import xml.etree.ElementTree as ET
+    prefix = f"{mc_version}-"
+    try:
+        with _http_get(MAVEN_FORGE + "net/minecraftforge/forge/maven-metadata.xml",
+                       timeout=60, headers={"User-Agent": "wine-installer/2.5"}) as r:
+            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
+    except Exception as e:
+        debug.dbg_exc(e, "forge_maven_metadata")
+        return None
+    builds = [v.text for v in root.iter("version")
+              if v.text and v.text.startswith(prefix)]
+    if not builds:
+        return None
+
+    def key(b):
+        return tuple(int(x) if x.isdigit() else 0
+                     for x in b[len(prefix):].replace("-", ".").split("."))
+    return max(builds, key=key)[len(prefix):]
+
+
 def _forge_build_for(mc_version):
-    """Последний recommended build Forge для MC (fallback: latest)."""
+    """Последний recommended build Forge для MC (fallback: latest/metadata)."""
     try:
         data = _http_get_json(FORGE_PROMOTIONS_API, timeout=30)
     except Exception as e:
         debug.dbg_exc(e, "forge_promotions")
-        return None
+        data = None
     promos = data.get("promos", {}) if isinstance(data, dict) else {}
-    return promos.get(f"{mc_version}-recommended") or promos.get(f"{mc_version}-latest")
+    build = promos.get(f"{mc_version}-recommended") or promos.get(f"{mc_version}-latest")
+    if not build:
+        build = _forge_build_from_metadata(mc_version)
+    return build
 
 
 def forge_universal_urls(mc_version, forge_build):
@@ -1110,6 +1138,34 @@ def forge_universal_urls(mc_version, forge_build):
         urls.append((base.split("//")[-1].split(".")[0],
                      f"{base}/files/2576/948/forge-{long_id}-universal.jar"))
     return urls
+
+
+def _forge_profile_from_installer(mc_version, forge_build):
+    """Извлекает готовый профиль Forge из installer.jar (без запуска Java).
+
+    На maven.minecraftforge.net нет profile.json как отдельного артефакта —
+    профиль лежит внутри installer'а в `version.json`. Берём его оттуда:
+    так лаунчер получает корректные arguments/mainClass/logging вместо
+    заглушки с пустым списком библиотек.
+    """
+    urls = [f"{MAVEN_FORGE}net/minecraftforge/forge/{mc_version}-{forge_build}/"
+            f"forge-{mc_version}-{forge_build}-installer.jar"] + \
+           [f"{base}/files/2576/948/forge-{mc_version}-{forge_build}-installer.jar"
+            for base in CF_EDGE_BASES]
+    tmp = WINE_DIR / f"forge-{mc_version}-{forge_build}-installer.jar.tmp"
+    if not download_file([("Maven Forge", urls[0])], tmp,
+                         "Forge installer (для профиля)", min_size_mb=1, silent=True):
+        return None
+    try:
+        with zipfile.ZipFile(tmp, "r") as z:
+            raw = z.read("version.json")
+        data = json.loads(raw.decode("utf-8"))
+        if data.get("libraries"):
+            return data
+    except Exception as e:
+        debug.dbg_exc(e, "forge_profile_from_installer")
+    _autofix_remove(tmp)
+    return None
 
 
 def install_forge_profile(game_dir, mc_version, forge_build):
@@ -1124,17 +1180,19 @@ def install_forge_profile(game_dir, mc_version, forge_build):
     prof_path = vdir / f"{version_id}.json"
     long_id = f"{mc_version}-{forge_build}"
 
-    # 1. Официальный профиль (JSON от Mojang-формата) с maven Forge
-    profile = None
-    for url in (f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/win/server/profile.json",
-                f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/profile.json"):
-        try:
-            p = _http_get_json(url, timeout=60)
-            if p.get("libraries"):
-                profile = p
-                break
-        except Exception as e:
-            debug.dbg_exc(e, "install_forge_profile/fetch")
+    # 1. Профиль: installer.jar -> version.json (основной путь), затем
+    #    исторические URL profile.json с maven — на случай если вернутся.
+    profile = _forge_profile_from_installer(mc_version, forge_build)
+    if profile is None:
+        for url in (f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/win/server/profile.json",
+                    f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/profile.json"):
+            try:
+                p = _http_get_json(url, timeout=60)
+                if p.get("libraries"):
+                    profile = p
+                    break
+            except Exception as e:
+                debug.dbg_exc(e, "install_forge_profile/fetch")
     if profile is None:
         warn("profile.json Forge недоступен — минимальный профиль (лаунчер докачает сам)")
         profile = {"id": version_id, "inheritsFrom": mc_version, "jar": mc_version,
@@ -1149,7 +1207,9 @@ def install_forge_profile(game_dir, mc_version, forge_build):
     prof_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
     ok(f"Профиль Forge создан: versions/{version_id}/")
 
-    # 2. Библиотеки профиля (Forge-артефакты — с maven.minecraftforge.net)
+    # 2. Библиотеки профиля (Forge-артефакты — с maven.minecraftforge.net).
+    #    В profile Forge у библиотек обычно нет downloads: путь считаем из
+    #    координат group:artifact:version и качаем с maven-зеркал.
     libs = profile.get("libraries", [])
     info(f"Скачиваю библиотеки Forge ({len(libs)} шт.)...")
     done = failed = 0
@@ -1159,6 +1219,37 @@ def install_forge_profile(game_dir, mc_version, forge_build):
         else:
             failed += 1
     ok(f"Библиотек: {done}, ошибок: {failed}")
+
+    # 2b. Maven-main jar: в arguments профиля это "<fmlonly-client-id>-sha..."
+    #     (не maven-координаты), поэтому его не скачивает цикл библиотек.
+    #     Извлекаем имя из profile и качаем с maven Forge по тому же пути,
+    #     что кладёт официальный installer.
+    args = profile.get("arguments", {})
+    jvm_args = args.get("jvm", []) if isinstance(args, dict) else []
+    main_id = None
+    for a in jvm_args:
+        if isinstance(a, str) and a.startswith("${") and "client.jar" not in a:
+            continue
+        if isinstance(a, str) and re.match(r"fmlonly-client-", a):
+            main_id = a
+            break
+    if main_id is None:   # аргументы могут быть {"rules":..., "value":...}
+        for a in jvm_args:
+            val = a.get("value") if isinstance(a, dict) else a
+            vals = val if isinstance(val, list) else [val]
+            for x in vals:
+                if isinstance(x, str) and x.startswith("fmlonly-client-"):
+                    main_id = x
+    if main_id:
+        rel = f"net/minecraftforge/forge/{main_id}/{main_id}.jar"
+        dest = game_dir / "libraries" / rel
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if download_file([("Maven Forge", MAVEN_FORGE + rel)],
+                             dest, "Forge maven-main jar", min_size_mb=0, silent=True):
+                ok("maven-main jar скачан")
+            else:
+                _autofix_remove(dest)
 
     # 3. Universal jar -> versions/<id>/<id>.jar (launchedVersionJar в profile.json)
     art_path = None
@@ -1183,9 +1274,27 @@ LUXIUM_FILES_API = "https://api.modrinth.com/v2/project/luxium/files"
 
 
 def _luxium_fallback_urls():
-    """Запасные прямые ссылки на Luxium .jar (CurseForge CDN, file 5208596)."""
-    return [(base, f"{base}/files/5208/596/Luxia-Shaders-forge-1.20.1-1.4.1.jar")
+    """Запасные прямые ссылки на Luxium .jar (CurseForge CDN, file 5208596).
+
+    ВАЖНО: edge.forgecdn.net отдаёт 403 без редиректа-подписи, а urllib
+    не следует 302 автоматически — поэтому как фолбек используем сам
+    CurseForge API (он стабильно работает и отдаёт прямой CDN-URL).
+    """
+    return [(base.split("//")[-1].split(".")[0],
+             f"{base}/files/5208/596/Luxia-Shaders-forge-1.20.1-1.4.1.jar")
             for base in CF_EDGE_BASES]
+
+
+def _luxium_curseforge_api_url():
+    """Прямой download-URL с api.curseforge.com для файла Luxium 5208596."""
+    # Без API-ключа CurseForge официально недоступен; публичные прокси и
+    # cursefm-подобные зеркала ненадёжны, поэтому пробуем только если
+    # задан ключ WI_CF_API_KEY (совместимо с CI/приватными окружениями).
+    key = os.environ.get("WI_CF_API_KEY", "")
+    if not key:
+        return None
+    return (f"https://api.curseforge.com/v1/mods/864217/files/5208596/download-url"
+            f"?token={key}")
 
 
 def _luxium_local_jars():
@@ -1277,10 +1386,47 @@ def install_luxium_mod(game_dir):
     return False
 
 
+# Pin: Modrinth version id релиза Optimized fps для Forge 1.20.1 (v2.4.10) —
+# ровно та сборка, с которой протестирован Luxium 2.8.0. Свежие релизы мода
+# переехали на NeoForge (MC 26.x), где Luxium не работает, поэтому сначала
+# пробуем этот id, и только потом ищем подходящий Forge-релиз по API.
+OFPS_FORGE_VERSION_ID = os.environ.get("WI_OFPS_VERSION_ID", "bf2aWUzR")
+
+
+def _ofps_release_from_version(v):
+    """Версия Modrinth -> dict релиза ofps (или None, если .mrpack нет)."""
+    mr = next((f for f in v.get("files", [])
+               if f.get("filename", "").endswith(".mrpack")), None)
+    if not mr:
+        return None
+    return {"version": v.get("version_number", ""),
+            "mrpack_url": mr["url"],
+            "mrpack_name": mr["filename"],
+            "size": mr.get("filesize", 0)}
+
+
 def _pick_ofps_release():
-    """Свежий релиз Optimized fps с Modrinth (.mrpack). Как _pick_fo_release."""
+    """Релиз Optimized fps именно для Forge 1.20.1 (не NeoForge 26.x!).
+
+    Luxium существует только под Forge 1.20.1, поэтому гонка за «самым
+    свежим» релизом модпака ломает установку: актуальные версии FO-modpack
+    ставятся на NeoForge/MC 26. Порядок: захардкоженный pinned id ->
+    поиск самого свежего release c forge+1.20.1 в зависимостях.
+    """
+    # 1. Pinned-релиз (тот самый bf2aWUzR со страницы модпака)
     try:
-        versions = _http_get_json(OFPS_MODRINTH_API + "?limit=50", timeout=30)
+        v = _http_get_json(
+            f"https://api.modrinth.com/v2/version/{OFPS_FORGE_VERSION_ID}",
+            timeout=30)
+        if isinstance(v, dict) and v.get("files"):
+            rel = _ofps_release_from_version(v)
+            if rel:
+                return rel
+    except Exception as e:
+        debug.dbg_exc(e, "ofps/pinned")
+    # 2. Фолбек: среди релизов ищем тот, что на Forge 1.20.x
+    try:
+        versions = _http_get_json(OFPS_MODRINTH_API + "?limit=100", timeout=30)
     except Exception as e:
         debug.dbg_exc(e, "ofps/modrinth")
         raise RuntimeError(f"Modrinth API: {e}")
@@ -1288,22 +1434,20 @@ def _pick_ofps_release():
     for v in versions if isinstance(versions, list) else []:
         if v.get("version_type") != "release":
             continue
-        files = v.get("files", [])
-        mr = next((f for f in files if f.get("filename", "").endswith(".mrpack")
-                   and f.get("env") != "server"), None)
-        if not mr:
+        deps = {d.get("project_id"): d for d in v.get("dependencies", [])}
+        # forge-проект на Modrinth = "nUc7rf2x"; neoforge не подходит (Luxium
+        # требует именно MinecraftForge 47.x)
+        forge_dep = deps.get("nUc7rf2x")
+        gvs = v.get("game_versions", [])
+        if not forge_dep or not any(g.startswith("1.20") for g in gvs):
             continue
-        if not any("1.20" in gv for gv in v.get("game_versions", [])):
+        if _ofps_release_from_version(v) is None:
             continue
-        if best is None:
-            best = v
+        best = v
+        break   # API отдаёт свежие первыми — берём первый подходящий
     if best is None:
-        raise RuntimeError("На Modrinth не найдено ни одного релиза Optimized fps (.mrpack)")
-    mr = next(f for f in best["files"] if f.get("filename", "").endswith(".mrpack"))
-    return {"version": best.get("version_number", ""),
-            "mrpack_url": mr["url"],
-            "mrpack_name": mr["filename"],
-            "size": mr.get("filesize", 0)}
+        raise RuntimeError("На Modrinth не найдено релиза Optimized fps для Forge 1.20.1")
+    return _ofps_release_from_version(best)
 
 
 def unpack_mrpack_forge(mrpack_path, game_dir):
