@@ -1270,15 +1270,19 @@ def install_forge_profile(game_dir, mc_version, forge_build):
     return version_id
 
 
+# NOTE: проекта «luxium» на Modrinth нет (API отдаёт 404) — константа
+# оставлена только как фолбек на случай появления зеркала мода там.
+# Основной источник после локального JAR из репозитория — CurseForge API.
 LUXIUM_FILES_API = "https://api.modrinth.com/v2/project/luxium/files"
 
 
 def _luxium_fallback_urls():
     """Запасные прямые ссылки на Luxium .jar (CurseForge CDN, file 5208596).
 
-    ВАЖНО: edge.forgecdn.net отдаёт 403 без редиректа-подписи, а urllib
-    не следует 302 автоматически — поэтому как фолбек используем сам
-    CurseForge API (он стабильно работает и отдаёт прямой CDN-URL).
+    ВАЖНО: edge.forgecdn.net отдаёт 403/302 (редирект на подписанный URL),
+    а urllib не следует 302 автоматически — эти зеркала работают лишь в том
+    случае, если скачивание ведётся через curl-бэкенд download_file().
+    Надёжный сетевой путь — _luxium_curseforge_api_url() (нужен ключ).
     """
     return [(base.split("//")[-1].split(".")[0],
              f"{base}/files/5208/596/Luxia-Shaders-forge-1.20.1-1.4.1.jar")
@@ -1286,10 +1290,11 @@ def _luxium_fallback_urls():
 
 
 def _luxium_curseforge_api_url():
-    """Прямой download-URL с api.curseforge.com для файла Luxium 5208596."""
-    # Без API-ключа CurseForge официально недоступен; публичные прокси и
-    # cursefm-подобные зеркала ненадёжны, поэтому пробуем только если
-    # задан ключ WI_CF_API_KEY (совместимо с CI/приватными окружениями).
+    """Прямой download-URL с api.curseforge.com для файла Luxium 5208596.
+
+    Возвращает None без API-ключа (CurseForge официально требует его);
+    задаётся переменной окружения WI_CF_API_KEY.
+    """
     key = os.environ.get("WI_CF_API_KEY", "")
     if not key:
         return None
@@ -1297,8 +1302,28 @@ def _luxium_curseforge_api_url():
             f"?token={key}")
 
 
+def _luxium_curseforge_direct():
+    """[(label, url)] по CurseForge API: JSON {data: url} -> реальная ссылка."""
+    out = []
+    api = _luxium_curseforge_api_url()
+    if not api:
+        return out
+    try:
+        data = _http_get_json(api, timeout=30)
+        url = data.get("data") if isinstance(data, dict) else None
+        if isinstance(url, str) and url.startswith("http"):
+            out.append(("CurseForge API", url))
+    except Exception as e:
+        debug.dbg_exc(e, "luxium/curseforge_api")
+    return out
+
+
 def _luxium_local_jars():
-    """Локальные .jar Luxium: корень репозитория (git clone) + кэш WINE_DIR."""
+    """Локальные .jar Luxium: корень репозитория (git clone) + кэш WINE_DIR.
+
+    Порог размера — 5 МБ: релизные сборки Luxium весят ~7-20 МБ, а меньше —
+    почти наверняка битая загрузка или заглушка.
+    """
     found = []
     for base in (REPO_ROOT, WINE_DIR):
         try:
@@ -1309,7 +1334,7 @@ def _luxium_local_jars():
                 # имя с подстрокой "luxi"/"luxia" (Luxium / Luxia-Shaders)
                 low = p.name.lower()
                 if ("luxi" not in low and "luxia" not in low) \
-                        or p.stat().st_size <= 10 * 1024 \
+                        or p.stat().st_size <= 5 * 1024 * 1024 \
                         or not zipfile.is_zipfile(p):
                     continue
                 if not any(p.name == q.name for q in found):
@@ -1373,16 +1398,17 @@ def install_luxium_mod(game_dir):
         ok(f"Luxium установлен в mods/: {filename}")
         return True
 
-    # 3. Только зеркала CurseForge (API Modrinth недоступен)
-    for name, url in _luxium_fallback_urls():
-        dest = WINE_DIR / Path(url).name
-        if download_file([(name, url)], dest, "Luxium (CurseForge)", min_size_mb=0) \
-                and zipfile.is_zipfile(dest):
-            shutil.copy2(dest, mods_dir / dest.name)
-            ok(f"Luxium установлен в mods/: {dest.name}")
+    # 3. CurseForge: сначала API (нужен WI_CF_API_KEY), затем CDN-зеркала
+    cf_dest = WINE_DIR / "Luxia-Shaders-forge-1.20.1-1.4.1.jar"
+    for name, url in _luxium_curseforge_direct() + _luxium_fallback_urls():
+        if download_file([(name, url)], cf_dest, "Luxium (CurseForge)", min_size_mb=0) \
+                and zipfile.is_zipfile(cf_dest):
+            shutil.copy2(cf_dest, mods_dir / cf_dest.name)
+            ok(f"Luxium установлен в mods/: {cf_dest.name}")
             return True
     warn("Luxium скачать не удалось — положи luxium_*.jar в "
-         f"{WINE_DIR} и повтори (или скачай вручную с https://www.curseforge.com/minecraft/mc-mods/luxium)")
+         f"{WINE_DIR} или в корень репозитория и повтори (файл можно взять "
+         "на https://www.curseforge.com/minecraft/mc-mods/luxium/files)")
     return False
 
 
@@ -1450,6 +1476,18 @@ def _pick_ofps_release():
     return _ofps_release_from_version(best)
 
 
+def _ofps_skip_entry(entry):
+    """True, если файл .mrpack не ставим: серверный или Oculus (его заменяет Luxium)."""
+    env = entry.get("env", {})
+    if env.get("client") == "unsupported":
+        return True
+    path = entry.get("path", "").lower()
+    if not path.startswith("mods/"):
+        return False
+    fname = path.rsplit("/", 1)[-1]
+    return fname.startswith("oculus") or "-oculus" in fname
+
+
 def unpack_mrpack_forge(mrpack_path, game_dir):
     """Распаковка .mrpack в режиме Forge: без установки Fabric, с удалением Oculus.
 
@@ -1480,17 +1518,7 @@ def unpack_mrpack_forge(mrpack_path, game_dir):
         return mc_version, None
 
     # ── список файлов: пропускаем Oculus (шейдер-мод на Iris — его заменяет Luxium)
-    def skip_entry(entry):
-        env = entry.get("env", {})
-        if env.get("client") == "unsupported":
-            return True
-        path = entry.get("path", "").lower()
-        if not path.startswith("mods/"):
-            return False
-        fname = path.rsplit("/", 1)[-1]
-        return fname.startswith("oculus") or "-oculus" in fname
-
-    files = [e for e in manifest.get("files", []) if not skip_entry(e)]
+    files = [e for e in manifest.get("files", []) if not _ofps_skip_entry(e)]
     skipped = len(manifest.get("files", [])) - len(files)
     info(f"MC {mc_version}, Forge {forge_build}; файлов: {len(files)} "
          f"(пропущено Oculus/серверных: {skipped})")
