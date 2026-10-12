@@ -1148,12 +1148,17 @@ def _forge_profile_from_installer(mc_version, forge_build):
     так лаунчер получает корректные arguments/mainClass/logging вместо
     заглушки с пустым списком библиотек.
     """
-    urls = [f"{MAVEN_FORGE}net/minecraftforge/forge/{mc_version}-{forge_build}/"
-            f"forge-{mc_version}-{forge_build}-installer.jar"] + \
+    urls = [(f"{MAVEN_FORGE}net/minecraftforge/forge/{mc_version}-{forge_build}/"
+             f"forge-{mc_version}-{forge_build}-installer.jar")] + \
            [f"{base}/files/2576/948/forge-{mc_version}-{forge_build}-installer.jar"
             for base in CF_EDGE_BASES]
     tmp = WINE_DIR / f"forge-{mc_version}-{forge_build}-installer.jar.tmp"
-    if not download_file([("Maven Forge", urls[0])], tmp,
+    # Первый URL — официальный maven Forge; зеркала CurseForge CDN добавлены
+    # на случай его недоступности (в РФ он не блокируется, но лишний фолбек
+    # не помешает). download_file сам проверит «бинарность» закачки.
+    mirrors = [("Maven Forge", urls[0])] + \
+              [("CF-зеркало", u) for u in urls[1:]]
+    if not download_file(mirrors, tmp,
                          "Forge installer (для профиля)", min_size_mb=1, silent=True):
         return None
     try:
