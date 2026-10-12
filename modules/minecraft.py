@@ -18,6 +18,8 @@ from modules.config import (
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
     OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
+    EMBEDDIUM_FILES_API, EMBEDDIUM_MIN_VERSION, embeddium_version_range,
+    modrinth_file_mirrors, forge_maven_urls,
 )
 from modules import net
 from modules.download import download_file
@@ -522,6 +524,17 @@ def _maven_path(coord):
 MAVEN_FORGE = "https://maven.minecraftforge.net/"
 
 
+def _http_status(e):
+    """HTTP-код из исключения urllib (или None, если это не HTTPError)."""
+    return getattr(e, "code", None) if isinstance(e, urllib.error.HTTPError) else None
+
+
+def _ver_tuple(v):
+    """'0.3.31+build' -> (0, 3, 31); нечисловые хвосты отбрасываются."""
+    nums = re.findall(r"\d+", str(v or ""))
+    return tuple(int(x) for x in nums[:4]) or (0,)
+
+
 def _download_lib(lib_entry, game_dir, extra_mirrors=None):
     """Скачивает одну библиотеку профиля (Fabric/Forge) в libraries/.
 
@@ -545,6 +558,11 @@ def _download_lib(lib_entry, game_dir, extra_mirrors=None):
         urls.append(("direct", art["url"]))
     for base in (extra_mirrors or []):
         urls.append((base.rstrip("/").split("//")[-1], base + rel))
+    # Зеркала Maven Forge (repo.ileo.dev и др.) — если официальный maven
+    # недоступен, библиотека всё равно будет взята с зеркала.
+    for label, u in forge_maven_urls(rel):
+        if all(u != x[1] for x in urls):
+            urls.append((label, u))
     urls.append(("maven.fabricmc.net", MAVEN_FABRIC + rel))
     urls.append(("Maven Central", MAVEN_CENTRAL + rel))
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1094,15 +1112,26 @@ FORGE_PROMOTIONS_API = "https://maven.minecraftforge.net/net/minecraftforge/forg
 
 
 def _forge_build_from_metadata(mc_version):
-    """Свежая доступная сборка Forge для MC по maven-metadata.xml."""
+    """Свежая доступная сборка Forge для MC по maven-metadata.xml.
+
+    Перебираем официальный maven и его зеркала (см. FORGE_MAVEN_MIRRORS).
+    """
     import xml.etree.ElementTree as ET
     prefix = f"{mc_version}-"
-    try:
-        with _http_get(MAVEN_FORGE + "net/minecraftforge/forge/maven-metadata.xml",
-                       timeout=60, headers={"User-Agent": "wine-installer/2.5"}) as r:
-            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
-    except Exception as e:
-        debug.dbg_exc(e, "forge_maven_metadata")
+    root = None
+    urls = [MAVEN_FORGE + "net/minecraftforge/forge/maven-metadata.xml"]
+    for label, u in forge_maven_urls("net/minecraftforge/forge/maven-metadata.xml"):
+        if u not in urls:
+            urls.append(u)
+    for url in urls:
+        try:
+            with _http_get(url, timeout=60,
+                           headers={"User-Agent": "wine-installer/2.5"}) as r:
+                root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
+            break
+        except Exception as e:
+            debug.dbg(f"forge_maven_metadata ({url.split('//')[1].split('/')[0]}): {e}")
+    if root is None:
         return None
     builds = [v.text for v in root.iter("version")
               if v.text and v.text.startswith(prefix)]
@@ -1120,7 +1149,12 @@ def _forge_build_for(mc_version):
     try:
         data = _http_get_json(FORGE_PROMOTIONS_API, timeout=30)
     except Exception as e:
-        debug.dbg_exc(e, "forge_promotions")
+        # 404 на promotions_slim — штатная ситуация (файл исторический),
+        # пишем в лог, но не шумим в консоли: фолбек — maven-metadata.
+        if _http_status(e) == 404:
+            debug.dbg("forge_promotions: 404 (ожидаемо), фолбек на metadata")
+        else:
+            debug.dbg_exc(e, "forge_promotions")
         data = None
     promos = data.get("promos", {}) if isinstance(data, dict) else {}
     build = promos.get(f"{mc_version}-recommended") or promos.get(f"{mc_version}-latest")
@@ -1130,10 +1164,10 @@ def _forge_build_for(mc_version):
 
 
 def forge_universal_urls(mc_version, forge_build):
-    """Ссылки на universal jar (maven официальный + зеркала CurseForge CDN)."""
+    """Ссылки на universal jar (maven официальный + зеркала maven + CF CDN)."""
     long_id = f"{mc_version}-{forge_build}"
-    urls = [("Maven Forge",
-             f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar")]
+    rel = f"net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar"
+    urls = forge_maven_urls(rel)
     for base in CF_EDGE_BASES:
         urls.append((base.split("//")[-1].split(".")[0],
                      f"{base}/files/2576/948/forge-{long_id}-universal.jar"))
@@ -1148,16 +1182,17 @@ def _forge_profile_from_installer(mc_version, forge_build):
     так лаунчер получает корректные arguments/mainClass/logging вместо
     заглушки с пустым списком библиотек.
     """
-    urls = [(f"{MAVEN_FORGE}net/minecraftforge/forge/{mc_version}-{forge_build}/"
-             f"forge-{mc_version}-{forge_build}-installer.jar")] + \
+    urls = forge_maven_urls(
+        f"net/minecraftforge/forge/{mc_version}-{forge_build}/"
+        f"forge-{mc_version}-{forge_build}-installer.jar") + \
            [f"{base}/files/2576/948/forge-{mc_version}-{forge_build}-installer.jar"
             for base in CF_EDGE_BASES]
     tmp = WINE_DIR / f"forge-{mc_version}-{forge_build}-installer.jar.tmp"
-    # Первый URL — официальный maven Forge; зеркала CurseForge CDN добавлены
-    # на случай его недоступности (в РФ он не блокируется, но лишний фолбек
-    # не помешает). download_file сам проверит «бинарность» закачки.
-    mirrors = [("Maven Forge", urls[0])] + \
-              [("CF-зеркало", u) for u in urls[1:]]
+    # Первый URL — официальный maven Forge; зеркала maven (repo.ileo.dev) и
+    # CurseForge CDN добавлены на случай его недоступности.
+    # download_file сам проверит «бинарность» закачки.
+    mirrors = urls if isinstance(urls[0], tuple) else \
+        [(u.split("//")[1].split("/")[0], u) for u in urls]
     if not download_file(mirrors, tmp,
                          "Forge installer (для профиля)", min_size_mb=1, silent=True):
         return None
@@ -1189,15 +1224,18 @@ def install_forge_profile(game_dir, mc_version, forge_build):
     #    исторические URL profile.json с maven — на случай если вернутся.
     profile = _forge_profile_from_installer(mc_version, forge_build)
     if profile is None:
-        for url in (f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/win/server/profile.json",
-                    f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/profile.json"):
-            try:
-                p = _http_get_json(url, timeout=60)
-                if p.get("libraries"):
-                    profile = p
-                    break
-            except Exception as e:
-                debug.dbg_exc(e, "install_forge_profile/fetch")
+        for rel_p in (f"net/minecraftforge/forge/{long_id}/win/server/profile.json",
+                      f"net/minecraftforge/forge/{long_id}/profile.json"):
+            for _label, url in forge_maven_urls(rel_p):
+                try:
+                    p = _http_get_json(url, timeout=60)
+                    if p.get("libraries"):
+                        profile = p
+                        break
+                except Exception as e:
+                    debug.dbg_exc(e, "install_forge_profile/fetch")
+            if profile is not None:
+                break
     if profile is None:
         warn("profile.json Forge недоступен — минимальный профиль (лаунчер докачает сам)")
         profile = {"id": version_id, "inheritsFrom": mc_version, "jar": mc_version,
@@ -1250,7 +1288,7 @@ def install_forge_profile(game_dir, mc_version, forge_build):
         dest = game_dir / "libraries" / rel
         if not dest.exists():
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if download_file([("Maven Forge", MAVEN_FORGE + rel)],
+            if download_file(forge_maven_urls(rel),
                              dest, "Forge maven-main jar", min_size_mb=0, silent=True):
                 ok("maven-main jar скачан")
             else:
@@ -1266,13 +1304,60 @@ def install_forge_profile(game_dir, mc_version, forge_build):
     dest_jar = vdir / f"{version_id}.jar"
     if not dest_jar.exists():
         rel = art_path or f"net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar"
-        got = download_file([("Maven Forge", MAVEN_FORGE + rel)] + forge_universal_urls(mc_version, forge_build),
-                           dest_jar, "Forge universal", min_size_mb=1)
+        urls = forge_universal_urls(mc_version, forge_build)
+        maven_rel = f"net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar"
+        if rel != maven_rel:   # путь из profile.json — тоже через maven+зеркала
+            urls = forge_maven_urls(rel) + urls
+        got = download_file(urls, dest_jar, "Forge universal", min_size_mb=1)
         ok("Forge universal jar скачан") if got else warn("Universal jar не скачан — лаунчер докачает сам")
     lp = game_dir / "launcher_profiles.json"
     if not lp.exists():
         lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
     return version_id
+
+
+def _local_mod_jars(keyword, min_mb=0.2):
+    """Локальные .jar мода ЛЮБОГО имени: корень репо + кэш WINE_DIR.
+
+    Ищем файлы, в чьём имени есть `keyword` (embeddium/luxi...), либо zip,
+    внутри которого лежит META-INF/mods.toml с нужным modId — это ловит и
+    переименованные файлы («Embeddium.jar», «мод.jar» и т.п.). Порог 200 КБ
+    и проверка zip-магии отсекают HTML-заглушки прокси. Свежие — первыми.
+    """
+    found = []
+    for base in (REPO_ROOT, WINE_DIR):
+        try:
+            if not base.is_dir():
+                continue
+            for p in sorted(base.glob("*.jar"),
+                            key=lambda p: p.stat().st_mtime, reverse=True):
+                try:
+                    if p.stat().st_size < min_mb * 1024 * 1024 \
+                            or not zipfile.is_zipfile(p):
+                        continue
+                except OSError:
+                    continue
+                low = p.name.lower()
+                hit = keyword.lower() in low.replace("_", "-")
+                if not hit and "luxi" in keyword.lower():
+                    hit = "luxi" in low or "luxia" in low
+                if not hit:
+                    # редкий случай: файл переименован — смотрим mods.toml
+                    try:
+                        with zipfile.ZipFile(p) as z:
+                            names = [n for n in z.namelist()
+                                     if n.lower() == "meta-inf/mods.toml"]
+                            if names:
+                                text = z.read(names[0]).decode(
+                                    "utf-8", errors="replace").lower()
+                                hit = f'modid="{keyword.lower()}"' in text
+                    except Exception:
+                        hit = False
+                if hit and not any(p.name == q.name for q in found):
+                    found.append(p)
+        except Exception as e:
+            debug.dbg_exc(e, f"local_mod_jars/{keyword}")
+    return found
 
 
 # NOTE: проекта «luxium» на Modrinth нет (API отдаёт 404) — константа
@@ -1329,24 +1414,7 @@ def _luxium_local_jars():
     Порог размера — 5 МБ: релизные сборки Luxium весят ~7-20 МБ, а меньше —
     почти наверняка битая загрузка или заглушка.
     """
-    found = []
-    for base in (REPO_ROOT, WINE_DIR):
-        try:
-            if not base.is_dir():
-                continue
-            for p in sorted(base.glob("*uxi*.jar"),
-                            key=lambda p: p.stat().st_mtime, reverse=True):
-                # имя с подстрокой "luxi"/"luxia" (Luxium / Luxia-Shaders)
-                low = p.name.lower()
-                if ("luxi" not in low and "luxia" not in low) \
-                        or p.stat().st_size <= 5 * 1024 * 1024 \
-                        or not zipfile.is_zipfile(p):
-                    continue
-                if not any(p.name == q.name for q in found):
-                    found.append(p)
-        except Exception as e:
-            debug.dbg_exc(e, "luxium/local")
-    return found
+    return _local_mod_jars("luxium", min_mb=5)
 
 
 def install_luxium_mod(game_dir):
@@ -1414,6 +1482,89 @@ def install_luxium_mod(game_dir):
     warn("Luxium скачать не удалось — положи luxium_*.jar в "
          f"{WINE_DIR} или в корень репозитория и повтори (файл можно взять "
          "на https://www.curseforge.com/minecraft/mc-mods/luxium/files)")
+    return False
+
+
+def install_embeddium_mod(game_dir):
+    """Embeddium (обязательная зависимость Luxium, mods.toml) -> mods/.
+
+    Порядок источников:
+      1) уже стоит в mods/ -> no-op;
+      2) локальный jar ЛЮБОГО имени (embeddium-0.3.31+mc1.20.1.jar,
+         Embeddium.jar и т.п.) в корне репо рядом с wine.py или в кэше
+         WINE_DIR — подхватывается офлайн без сети (_local_mod_jars);
+      3) Modrinth version API (проект xzK9D5Yv) с фильтром: versionRange из
+         mods.toml Luxium + game_versions 1.20.1 + client + sha1; скачивание
+         с cdn.modrinth.com идёт через зеркала MRCDN_PROXIES, прямой URL —
+         последним (актуально при блокировке CDN в РФ).
+    При полном неудаче — честный False + подсказка, куда положить jar.
+    """
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    # уже стоит?
+    for f in mods_dir.glob("*.jar"):
+        if "embeddium" in f.name.lower():
+            ok(f"Embeddium уже установлен: {f.name}")
+            return True
+
+    # 1-2. Локальные файлы: корень репозитория, затем кэш WINE_DIR (офлайн).
+    for cand in _local_mod_jars("embeddium"):
+        shutil.copy2(cand, mods_dir / cand.name)
+        ok(f"Embeddium из локального файла: {cand.name}")
+        return True
+
+    # 3. Modrinth: диапазон версии берём из mods.toml Luxium (не хардкод).
+    vmin, vmax = embeddium_version_range()
+    info(f"Ищу Embeddium на Modrinth (версия [{vmin},{vmax or '∞'})...")
+    try:
+        versions = _http_get_json(EMBEDDIUM_FILES_API + "?limit=100", timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "embeddium/modrinth_api")
+        versions = []
+    candidates = []
+    for vv in versions if isinstance(versions, list) else []:
+        gvs = vv.get("game_versions") or []
+        if "1.20.1" not in gvs:
+            continue
+        sides = vv.get("fields") or {}
+        if sides.get("environment") not in ("client", None):
+            continue
+        for fv in vv.get("files") or []:
+            url = fv.get("url", "")
+            filename = fv.get("filename") or "embeddium.jar"
+            ver = str(vv.get("version_number", ""))
+            t = _ver_tuple(ver)
+            if t < _ver_tuple(vmin):
+                continue
+            if vmax and t >= _ver_tuple(vmax):
+                continue
+            candidates.append((fv, filename, url,
+                               (fv.get("hashes") or {}).get("sha1", "")))
+    for fv, filename, url, sha1 in candidates:
+        mirrors = modrinth_file_mirrors(url)
+        if not mirrors:
+            mirrors = [("Modrinth", url)]
+        dest = WINE_DIR / filename
+        if not (dest.exists() and (not sha1 or verify_sha1(dest, sha1)[0])):
+            if dest.exists():
+                _autofix_remove(dest)
+            if not download_file(mirrors, dest, filename, min_size_mb=0):
+                continue
+            if sha1 and not verify_sha1(dest, sha1)[0]:
+                _autofix_remove(dest)
+                continue
+        if not zipfile.is_zipfile(dest):
+            _autofix_remove(dest)
+            continue
+        shutil.copy2(dest, mods_dir / filename)
+        ok(f"Embeddium установлен в mods/: {filename}")
+        return True
+
+    warn(f"Embeddium скачать не удалось (mandatory-зависимость Luxium!). "
+         f"Скачай embeddium для MC 1.20.1 (~{vmin}) и положи файл в "
+         f"{REPO_ROOT} (рядом с wine.py) или в {WINE_DIR}, затем повтори "
+         "`ofps`. Имя значения не имеет. Файл: "
+         "https://modrinth.com/mod/embeddium/version/0.3.31+mc1.20.1")
     return False
 
 
@@ -1651,6 +1802,10 @@ def setup_optimized_fps():
     if not version_id:
         return False
     install_luxium_mod(game_dir)
+    # Embeddium — mandatory-зависимость Luxium (см. META-INF/mods.toml):
+    # без неё игра не запустится, поэтому ставим сразу после Luxium.
+    if not install_embeddium_mod(game_dir):
+        warn("Embeddium НЕ установлен — Luxium без него не запустится.")
     info("Доводим установку версии до конца (vanilla jar + профиль)...")
     finish_version_install(game_dir, mc_version, version_id)
     ok(f"Готово! Версия {version_id} появится в лаунчере")

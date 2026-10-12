@@ -334,10 +334,124 @@ LUXIUM_MC_SIDE = 47
 # Прямые зеркала .jar с CurseForge CDN (официальный адрес edge.forgecdn.net +
 # публичные mirror-домены). Итоговый путь: <база>/files/<id//1000>/<id%1000>/<имя>.jar
 CF_EDGE_BASES = [
+    # NOTE: из РФ edge.forgecdn.net стабильно отдаёт 403 без подписанного
+    # URL — эти зеркала работают только частично (см. WI_CF_API_KEY).
+    # Основной офлайн-путь Luxium/Embeddium — локальные jar'ы в репозитории.
     "https://edge.forgecdn.net",
     "https://media.curseforge.com",
     "https://addons-ecs.forgesvc.net",
 ]
+
+# ── Embeddium (обязательная зависимость Luxium, см. META-INF/mods.toml) ──
+# Modrinth-проект «embeddium» (id xzK9D5Yv). Файлы раздаются с
+# cdn.modrinth.com, который в РФ может блокироваться — поэтому скачивание
+# идёт через MRCDN_PROXIES, а прямой URL добавляется последним.
+EMBEDDIUM_PROJECT_ID = "xzK9D5Yv"
+EMBEDDIUM_FILES_API = f"https://api.modrinth.com/v2/project/{EMBEDDIUM_PROJECT_ID}/version"
+# Минимальная версия, если прочитать versionRange из mods.toml Luxium не удалось.
+EMBEDDIUM_MIN_VERSION = "0.3.31"
+# Зеркала CDN Modrinth (префиксные прокси: итог = <префикс><URL без схемы>).
+MRCDN_PROXIES = [
+    ("mirror.ileo.dev", "https://mirror.ileo.dev/"),
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+    ("ghfast.top", "https://ghfast.top/"),
+    ("ghproxy.net", "https://ghproxy.net/"),
+]
+
+
+def modrinth_file_mirrors(url):
+    """[(label, url)] для файла с cdn.modrinth.com: зеркала + прямой адрес.
+
+    Прокси-зеркала — префиксные: итог = <префикс>/<полный URL без схемы>.
+    Для прочих доменов возвращается [] (API modrinth.com здесь не нужен).
+    """
+    if not isinstance(url, str) or "cdn.modrinth.com" not in url:
+        return []
+    bare = re.sub(r"^https?://", "", url)
+    out = [(name, prefix + bare) for name, prefix in MRCDN_PROXIES]
+    out.append(("Modrinth CDN", url))
+    return out
+
+
+def luxium_required_deps(jar_path=None):
+    """Зависимости из META-INF/mods.toml локального JAR Luxium.
+
+    Читает секции [[dependencies.<mod>]] формата Forge TOML
+    (modId / mandatory / versionRange), возвращает {mod_id: versionRange}
+    только для mandatory=true. None — если JAR не найден/не читается.
+    """
+    import zipfile as _zf
+    candidates = []
+    if jar_path is not None:
+        candidates.append(Path(jar_path))
+    else:
+        for base in (REPO_ROOT, WINE_DIR):
+            try:
+                if base.is_dir():
+                    candidates.extend(sorted(base.glob("*uxi*.jar"),
+                                             key=lambda p: p.stat().st_mtime,
+                                             reverse=True))
+            except OSError:
+                pass
+    for p in candidates:
+        try:
+            if not p.is_file() or not _zf.is_zipfile(p):
+                continue
+            with _zf.ZipFile(p) as z:
+                names = [n for n in z.namelist()
+                         if n.lower() == "meta-inf/mods.toml"]
+                if not names:
+                    continue
+                text = z.read(names[0]).decode("utf-8", errors="replace")
+        except Exception:
+            continue
+        deps = {}
+        # Режем текст на секции [[dependencies.<id>]]: внутри ищем
+        # modId/mandatory/versionRange (ключи могут идти в любом порядке).
+        for block in re.split(r"\[\[dependencies\.[^\]]+\]\]", text)[1:]:
+            nxt = re.search(r"^\s*\[\[?", block, re.M)
+            if nxt:
+                block = block[:nxt.start()]
+            mid = re.search(r'modId\s*=\s*"([^"]+)"', block)
+            vr = re.search(r'versionRange\s*=\s*"([^"]+)"', block)
+            mand = re.search(r"mandatory\s*=\s*(true|false)", block)
+            if mid and vr and (not mand or mand.group(1) == "true"):
+                deps[mid.group(1)] = vr.group(1)
+        if deps:
+            return deps
+    return None
+
+
+def embeddium_version_range(jar_path=None):
+    """Диапазон версий Embeddium из mods.toml Luxium: (min, max_excl).
+
+    Из versionRange вида "[0.3.31,0.4)" -> ("0.3.31", "0.4"). Если прочитать
+    не удалось — дефолт (EMBEDDIUM_MIN_VERSION, без верхней границы).
+    """
+    deps = luxium_required_deps(jar_path) or {}
+    rng = deps.get("embeddium", "")
+    m = re.match(r'^[\[(]\s*([^,\s)\]]+)\s*(?:,\s*([^\])\s]+))?', rng)
+    if m:
+        return (m.group(1), m.group(2) or "")
+    return (EMBEDDIUM_MIN_VERSION, "")
+
+
+# ── Maven Forge: зеркала на случай недоступности официального репозитория ──
+FORGE_MAVEN_MIRRORS = [
+    "https://repo.ileo.dev/",
+    "https://maven.minecraftforge.net/",
+]
+
+
+def forge_maven_urls(rel):
+    """[(label, url)] для maven-пути rel: официальный maven -> зеркала."""
+    out = [("Maven Forge", f"https://maven.minecraftforge.net/{rel}")]
+    for base in FORGE_MAVEN_MIRRORS:
+        if base.rstrip("/") + "/" != out[0][1].rsplit(rel, 1)[0]:
+            out.append((base.split("//")[-1].split(".")[0], base + rel))
+    return out
+
+
 OPTIFINE_PAGE = "https://optifine.net/downloads"
 FABRIC_META = "https://meta.fabricmc.net/v2/versions/installer"
 FABRIC_MAVEN = "https://maven.fabricmc.net/net/fabricmc/fabric-installer"
