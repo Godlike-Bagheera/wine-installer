@@ -202,7 +202,7 @@ EXPECTED_COMMANDS = [
     "gamemode", "history", "log", "quiet", "reset", "dxvk",
     "desktop", "vulkan", "settings", "bin", "verify", "update",
     "debug", "debugreport", "install-java",
-    "fo", "optifine", "prism", "legacy",
+    "fo", "ofps", "optifine", "prism", "legacy",
     "export", "gpu-temp", "freegames",
     "worlds", "saveworlds", "loadworlds",
     "gamestatus", "stopgame", "waitgame", "games", "shaders",
