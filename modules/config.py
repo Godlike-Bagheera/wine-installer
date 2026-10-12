@@ -106,6 +106,9 @@ def _resolve_home():
 
 
 HOME = _resolve_home()
+# Корень репозитория (папка, куда попадает проект через `git clone`; рядом
+# лежат wine.py и, например, Luxium*.jar — локальный запас мода без интернета).
+REPO_ROOT = Path(__file__).resolve().parent.parent
 WINE_DIR = HOME / "wine-portable"
 LOG_DIR = WINE_DIR / "logs"
 DEBUG_LOG = LOG_DIR / "debug.log"
