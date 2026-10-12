@@ -331,6 +331,62 @@ FO_MODRINTH_API = "https://api.modrinth.com/v2/project/fabulously-optimized/vers
 OFPS_MODRINTH_API = "https://api.modrinth.com/v2/project/optimized-fps/version"
 # Minecraft-side номер сборки Forge для Luxium (47.x == MC 1.20.1).
 LUXIUM_MC_SIDE = 47
+# Embeddium — обязательная (mandatory) зависимость Luxium в mods.toml:
+# versionRange="[0.3.31,0.4)", side=CLIENT. Без неё игра падает на старте,
+# поэтому ставится автоматически (embeddium_version_range).
+EMBEDDIUM_PROJECT_ID = "xzK9D5Yv"
+EMBEDDIUM_MIN_VERSION = "0.3.31"
+
+
+def embeddium_version_range():
+    """Диапазон версии Embeddium из mods.toml Luxium: (min_incl, max_excl).
+
+    Читается ПРЯМО из локального JAR Luxium (mods.toml), а не хардкодится:
+    при обновлении мода в корнях репозитория фильтр сборки подтянется сам.
+    Парсятся обе формы записи — «[0.3.31,0.4)» и одиночная «[0.3.31]».
+    Если JAR/диапазон недоступны — дефолт [EMBEDDIUM_MIN_VERSION, 0.4).
+    """
+    default = (EMBEDDIUM_MIN_VERSION, "0.4")
+    import glob
+    import zipfile as _zf
+    for base in (REPO_ROOT, WINE_DIR):
+        try:
+            jars = sorted(glob.glob(str(Path(base) / "*uxi*.jar")),
+                          key=os.path.getmtime, reverse=True)
+        except OSError:
+            continue
+        for jar in jars:
+            try:
+                with _zf.ZipFile(jar) as z:
+                    raw = None
+                    for cand in ("META-INF/mods.toml", "mods.toml"):
+                        if cand in z.namelist():
+                            raw = z.read(cand).decode("utf-8", errors="replace")
+                            break
+                if not raw:
+                    continue
+                m = re.search(r'modId\s*=\s*"embeddium".*?versionRange\s*=\s*"([^"]+)"',
+                              raw, re.S)
+                if not m:
+                    continue
+                rng = re.match(r"\[([^\],)]+)(?:,\s*([^\])]+))?\]", m.group(1).strip())
+                if not rng:
+                    continue
+                lo = rng.group(1).strip()
+                hi = (rng.group(2) or "").strip()
+                if not lo:
+                    continue
+                return (lo, hi or "999")
+            except Exception as e:
+                # локальный импорт — config не должен тянуть debug наверху
+                try:
+                    from modules import debug
+                    debug.dbg_exc(e, "config/embeddium_range")
+                except Exception:
+                    pass
+    return default
+
+
 # Прямые зеркала .jar с CurseForge CDN (официальный адрес edge.forgecdn.net +
 # публичные mirror-домены). Итоговый путь: <база>/files/<id//1000>/<id%1000>/<имя>.jar
 CF_EDGE_BASES = [
@@ -338,6 +394,36 @@ CF_EDGE_BASES = [
     "https://media.curseforge.com",
     "https://addons-ecs.forgesvc.net",
 ]
+# Публичные HTTP-зеркала для файлов с cdn.modrinth.com (Embeddium и др.).
+# Механизм тот же, что у GitHub-прокси: зеркало проксирует исходный URL —
+# достаточно вставить его перед полным адресом файла. Нужны на случай,
+# если Modrinth CDN недоступен/блокируется; прямой URL всегда остаётся в
+# списке зеркал последним (см. modrinth_file_mirrors()).
+MRCDN_PROXIES = [
+    ("mirror.ileo.dev", "https://mirror.ileo.dev/"),
+    ("gh-proxy.com", "https://gh-proxy.com/"),
+    ("ghfast.top", "https://ghfast.top/"),
+    ("ghproxy.net", "https://ghproxy.net/"),
+]
+
+
+def modrinth_file_mirrors(url):
+    """[(имя, url)] для ссылки на файл Modrinth: зеркала + прямой адрес.
+
+    Только для cdn.modrinth.com (api.modrinth.com не проксируется — API
+    чувствителен к чужим User-Agent/надстройкам). Пустой список для
+    прочих URL. Прямая ссылка ВСЕГДА добавляется последней, даже если
+    пользователь переопределил MRCDN_PROXIES без неё — иначе при отказе
+    всех зеркал качать было бы нечего.
+    """
+    if not url or "cdn.modrinth.com" not in url:
+        return []
+    out = [(name, prefix + url) for name, prefix in MRCDN_PROXIES]
+    if not any(u == url for _n, u in out):
+        out.append(("Modrinth (прямой)", url))
+    return out
+
+
 OPTIFINE_PAGE = "https://optifine.net/downloads"
 FABRIC_META = "https://meta.fabricmc.net/v2/versions/installer"
 FABRIC_MAVEN = "https://maven.fabricmc.net/net/fabricmc/fabric-installer"

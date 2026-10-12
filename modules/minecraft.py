@@ -18,6 +18,7 @@ from modules.config import (
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
     OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
+    EMBEDDIUM_PROJECT_ID, embeddium_version_range,
 )
 from modules import net
 from modules.download import download_file
@@ -520,13 +521,46 @@ def _maven_path(coord):
 
 
 MAVEN_FORGE = "https://maven.minecraftforge.net/"
+# Публичные зеркала maven-репозитория Forge (Reposilite и т.п.) — на случай
+# недоступности официального maven.minecraftforge.net. Пути артефактов там
+# те же, что на maven (координаты -> путь), поэтому зеркало = база + rel.
+# ВАЖНО: это фолбек для СКАЧИВАНИЯ jar/библиотек; promotions_slim.json и
+# maven-metadata.xml на зеркалах могут отсутствовать (для них есть свои
+# фолбеки в коде).
+FORGE_MAVEN_MIRRORS = [
+    ("mirror.ileo.dev", "https://mirror.ileo.dev/minecraftforge/"),
+]
+
+
+def forge_maven_urls(rel_path):
+    """[(имя, url)] артефакта Forge: официальный maven + зеркалa + CF CDN.
+
+    rel_path — путь в maven-репозитории, напр.
+    'net/minecraftforge/forge/1.20.1-47.4.3/forge-1.20.1-47.4.3-universal.jar'.
+    Порядок: Maven Forge (официальный) -> HTTP-зеркала maven -> зеркала
+    CurseForge CDN (универсальные дистрибутивы сборки 47.x).
+    """
+    urls = [("Maven Forge", MAVEN_FORGE + rel_path)]
+    for name, base in FORGE_MAVEN_MIRRORS:
+        urls.append((name, base + rel_path))
+    return urls
+
+
+def _http_status(err_or_exc):
+    """HTTP-код из urllib.error.HTTPError / строки ошибки (или None)."""
+    code = getattr(err_or_exc, "code", None)
+    if isinstance(code, int):
+        return code
+    m = re.search(r"\b(4\d\d|5\d\d)\b", str(err_or_exc))
+    return int(m.group(1)) if m else None
 
 
 def _download_lib(lib_entry, game_dir, extra_mirrors=None):
     """Скачивает одну библиотеку профиля (Fabric/Forge) в libraries/.
 
     extra_mirrors — доп. maven-базы (например maven.minecraftforge.net для
-    библиотек Forge, которых нет на fabric-maven/Central).
+    библиотек Forge, которых нет на fabric-maven/Central). Для каждой базы
+    автоматически добавляются её публичные зеркала (FORGE_MAVEN_MIRRORS).
     Возвращает True/False.
     """
     dl = lib_entry.get("downloads", {}) or {}
@@ -544,7 +578,11 @@ def _download_lib(lib_entry, game_dir, extra_mirrors=None):
     if art.get("url"):
         urls.append(("direct", art["url"]))
     for base in (extra_mirrors or []):
-        urls.append((base.rstrip("/").split("//")[-1], base + rel))
+        if "maven.minecraftforge.net" in base:
+            # Forge-артефакты: официальный maven + его HTTP-зеркала
+            urls += forge_maven_urls(rel)
+        else:
+            urls.append((base.rstrip("/").split("//")[-1], base + rel))
     urls.append(("maven.fabricmc.net", MAVEN_FABRIC + rel))
     urls.append(("Maven Central", MAVEN_CENTRAL + rel))
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1093,16 +1131,29 @@ def setup_fabulously_optimized():
 FORGE_PROMOTIONS_API = "https://maven.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
 
 
-def _forge_build_from_metadata(mc_version):
-    """Свежая доступная сборка Forge для MC по maven-metadata.xml."""
+def _forge_build_from_metadata(mc_version, bases=None):
+    """Свежая доступная сборка Forge для MC по maven-metadata.xml.
+
+    bases — список баз maven (по умолчанию: официальный + FORGE_MAVEN_MIRRORS);
+    перебираются по порядку, первый успешный ответ побеждает.
+    """
     import xml.etree.ElementTree as ET
     prefix = f"{mc_version}-"
-    try:
-        with _http_get(MAVEN_FORGE + "net/minecraftforge/forge/maven-metadata.xml",
-                       timeout=60, headers={"User-Agent": "wine-installer/2.5"}) as r:
-            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
-    except Exception as e:
-        debug.dbg_exc(e, "forge_maven_metadata")
+    if bases is None:
+        bases = [MAVEN_FORGE] + [b for _n, b in FORGE_MAVEN_MIRRORS]
+    root = None
+    last_err = None
+    for base in bases:
+        try:
+            with _http_get(base + "net/minecraftforge/forge/maven-metadata.xml",
+                           timeout=60, headers={"User-Agent": "wine-installer/2.5"}) as r:
+                root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
+            break
+        except Exception as e:
+            debug.dbg_exc(e, "forge_maven_metadata")
+            last_err = e
+    if root is None:
+        debug.dbg(f"forge maven-metadata недоступен со всех баз: {last_err}")
         return None
     builds = [v.text for v in root.iter("version")
               if v.text and v.text.startswith(prefix)]
@@ -1116,11 +1167,18 @@ def _forge_build_from_metadata(mc_version):
 
 
 def _forge_build_for(mc_version):
-    """Последний recommended build Forge для MC (fallback: latest/metadata)."""
+    """Последний recommended build Forge для MC (fallback: latest/metadata).
+
+    promotions_slim.json отдаёт 404 уже на официальном maven — это штатная
+    ситуация, поэтому в debug-лог пишем только реальные сетевые ошибки
+    (всё, что НЕ 4xx): по ним видно, когда maven недоступен целиком и
+    уместно смотреть в сторону зеркал.
+    """
     try:
         data = _http_get_json(FORGE_PROMOTIONS_API, timeout=30)
     except Exception as e:
-        debug.dbg_exc(e, "forge_promotions")
+        if not (_http_status(e) or 0) // 100 == 4:
+            debug.dbg_exc(e, "forge_promotions")
         data = None
     promos = data.get("promos", {}) if isinstance(data, dict) else {}
     build = promos.get(f"{mc_version}-recommended") or promos.get(f"{mc_version}-latest")
@@ -1130,10 +1188,10 @@ def _forge_build_for(mc_version):
 
 
 def forge_universal_urls(mc_version, forge_build):
-    """Ссылки на universal jar (maven официальный + зеркала CurseForge CDN)."""
+    """Ссылки на universal jar: maven официальный -> его зеркала -> CF CDN."""
     long_id = f"{mc_version}-{forge_build}"
-    urls = [("Maven Forge",
-             f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar")]
+    urls = forge_maven_urls(
+        f"net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar")
     for base in CF_EDGE_BASES:
         urls.append((base.split("//")[-1].split(".")[0],
                      f"{base}/files/2576/948/forge-{long_id}-universal.jar"))
@@ -1148,16 +1206,16 @@ def _forge_profile_from_installer(mc_version, forge_build):
     так лаунчер получает корректные arguments/mainClass/logging вместо
     заглушки с пустым списком библиотек.
     """
-    urls = [(f"{MAVEN_FORGE}net/minecraftforge/forge/{mc_version}-{forge_build}/"
-             f"forge-{mc_version}-{forge_build}-installer.jar")] + \
-           [f"{base}/files/2576/948/forge-{mc_version}-{forge_build}-installer.jar"
-            for base in CF_EDGE_BASES]
+    rel = (f"net/minecraftforge/forge/{mc_version}-{forge_build}/"
+           f"forge-{mc_version}-{forge_build}-installer.jar")
+    # Первый URL — официальный maven Forge; HTTP-зеркала maven и CurseForge
+    # CDN добавлены на случай его недоступности. download_file сам проверит
+    # «бинарность» закачки.
+    mirrors = forge_maven_urls(rel) + \
+              [("CF-зеркало", f"{base}/files/2576/948/"
+                              f"forge-{mc_version}-{forge_build}-installer.jar")
+               for base in CF_EDGE_BASES]
     tmp = WINE_DIR / f"forge-{mc_version}-{forge_build}-installer.jar.tmp"
-    # Первый URL — официальный maven Forge; зеркала CurseForge CDN добавлены
-    # на случай его недоступности (в РФ он не блокируется, но лишний фолбек
-    # не помешает). download_file сам проверит «бинарность» закачки.
-    mirrors = [("Maven Forge", urls[0])] + \
-              [("CF-зеркало", u) for u in urls[1:]]
     if not download_file(mirrors, tmp,
                          "Forge installer (для профиля)", min_size_mb=1, silent=True):
         return None
