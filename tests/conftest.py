@@ -15,12 +15,16 @@
   отдельным subprocess'ом (интерпретатором текущего pytest-процесса).
   Код возврата транслируется в успех/провал теста, вывод показывается при
   падении. Скрипты при этом НЕ импортируются в процесс pytest.
-* Изоляция HOME: os.environ["HOME"] подменяется свежей temp-папкой сразу
-  при импорте conftest (до любых других плагинов/импортов), а
-  WI_FAKE_HOME=1 запрещает config._resolve_home() фолбэк на passwd-дом
-  (/root): иначе под root при недоступном fake-HOME фолбек вернул бы
-  реальный /root и тесты начали бы трогать ~/.minecraft настоящего
-  пользователя (FileExistsError на /root/.minecraft).
+* Изоляция HOME: каждый standalone-скрипт получает СВОЮ свежую temp-папку
+  (её путь приходит в subprocess через env HOME + WI_FAKE_HOME=1, см.
+  test_standalone_scripts), а WI_FAKE_HOME=1 запрещает config._resolve_home()
+  фолбэк на passwd-дом (/root): иначе под root при недоступном fake-HOME
+  фолбек вернул бы реальный /root и тесты начали бы трогать ~/.minecraft
+  настоящего пользователя (FileExistsError на /root/.minecraft).
+  Раньше HOME подменялся один раз при импорте conftest — это ломало
+  повторные прогоны: скрипты пишут миры в $HOME/.minecraft/saves, после
+  первого прогона там остаётся «New World», и e2e-проверки loadworlds
+  начинали падать («уже есть в игре — пропускаю»).
 """
 import glob
 import os
@@ -34,10 +38,17 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 TESTS_DIR = ROOT / "tests"
 
-# --- изоляция fake-HOME ДО импорта любых модулей приложения -----------------
-FAKE_HOME = Path(tempfile.mkdtemp(prefix="fakehome_conftest_"))
-os.environ["HOME"] = str(FAKE_HOME)
-os.environ["WI_FAKE_HOME"] = "1"
+# --- изоляция fake-HOME -----------------------------------------------------
+# ВАЖНО: os.environ["HOME"] здесь НЕ подменяется глобально. Скрипты получают
+# свою temp-папку через env конкретного subprocess (см. test_standalone_scripts):
+# общий HOME на весь pytest-процесс делал повторные прогоны несопоставимыми —
+# остатки ~/.minecraft/saves от первого прогона сбивали e2e-проверки loadworlds.
+# Для прямых вызовов хуков сбора (pytest tests/test_x.py без wrapper'а) ставим
+# безобидный несуществующий HOME: с WI_FAKE_HOME=1 config не делает фолбэк на
+# passwd-дом (/root), а модуль-скрипт в процессе pytest всё равно не импортируется.
+os.environ.setdefault("WI_FAKE_HOME", "1")
+if not os.environ.get("HOME", "").startswith("/tmp/fakehome"):
+    os.environ["HOME"] = "/tmp/fakehome_pytest_unused"
 
 
 def _discover_scripts():
@@ -98,13 +109,25 @@ class _ScriptPlaceholder(pytest.Item):
 
 @pytest.mark.parametrize("script_path", _discover_scripts())
 def test_standalone_scripts(script_path):
-    """Каждый tests/test_*.py выполняется как отдельный скрипт."""
+    """Каждый tests/test_*.py выполняется как отдельный скрипт.
+
+    Изоляция: каждому скрипту выдаётся СВОЯ свежая temp-папка в качестве
+    HOME (фолбэка на /root нет благодаря WI_FAKE_HOME=1) — прогоны
+    полностью независимы и повторяемы, остатки ~/.minecraft от предыдущих
+    запусков не влияют на результат. Папка удаляется после прогона.
+    """
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
-    proc = subprocess.run(
-        [sys.executable, script_path],
-        capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=300,
-    )
+    fake_home = tempfile.mkdtemp(prefix="fakehome_pytest_")
+    env["HOME"] = fake_home
+    env["WI_FAKE_HOME"] = "1"
+    try:
+        proc = subprocess.run(
+            [sys.executable, script_path],
+            capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=300,
+        )
+    finally:
+        shutil.rmtree(fake_home, ignore_errors=True)
     output = (proc.stdout or "") + (proc.stderr or "")
     if proc.returncode != 0:
         pytest.fail(f"{Path(script_path).name}: код возврата {proc.returncode}\n"
