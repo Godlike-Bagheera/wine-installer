@@ -1,4 +1,4 @@
-"""Prism, Legacy, Fabulously Optimized, OptiFine, Fabric."""
+"""Prism, Legacy, Fabulously Optimized, Optimized fps (Forge+Luxium), OptiFine, Fabric."""
 import os
 import re
 import json
@@ -17,6 +17,7 @@ from modules.config import (
     LEGACY_JAR_MIRRORS, LEGACY_JAR_MIN_SIZE,
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
+    OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES,
 )
 from modules import net
 from modules.download import download_file
@@ -518,8 +519,16 @@ def _maven_path(coord):
     return f"{g.replace('.', '/')}/{a}/{v}/{a}-{v}.jar"
 
 
-def _download_lib(lib_entry, game_dir):
-    """Скачивает одну библиотеку профиля Fabric в libraries/. Возвращает True/False."""
+MAVEN_FORGE = "https://maven.minecraftforge.net/"
+
+
+def _download_lib(lib_entry, game_dir, extra_mirrors=None):
+    """Скачивает одну библиотеку профиля (Fabric/Forge) в libraries/.
+
+    extra_mirrors — доп. maven-базы (например maven.minecraftforge.net для
+    библиотек Forge, которых нет на fabric-maven/Central).
+    Возвращает True/False.
+    """
     dl = lib_entry.get("downloads", {}) or {}
     art = dl.get("artifact") or {}
     rel = art.get("path")
@@ -534,6 +543,8 @@ def _download_lib(lib_entry, game_dir):
     urls = []
     if art.get("url"):
         urls.append(("direct", art["url"]))
+    for base in (extra_mirrors or []):
+        urls.append((base.rstrip("/").split("//")[-1], base + rel))
     urls.append(("maven.fabricmc.net", MAVEN_FABRIC + rel))
     urls.append(("Maven Central", MAVEN_CENTRAL + rel))
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -1070,6 +1081,385 @@ def setup_fabulously_optimized():
 
 
 # ═══════════════════════════════════════════════════════════════════
+#  OPTIMIZED FPS (Forge-модпак) + LUXIUM (шейдер-мод для Forge)
+#  Аналог `fo` для Forge: скачиваем .mrpack с Modrinth, удаляем Oculus
+#  (Iris-порт, не нужен — Luxium сам рисует шейдеры на Forge), ставим
+#  профиль Forge без Java и добавляем Luxium в mods/.
+# ═══════════════════════════════════════════════════════════════════
+
+FORGE_PROMOTIONS_API = "https://maven.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+
+
+def _forge_build_for(mc_version):
+    """Последний recommended build Forge для MC (fallback: latest)."""
+    try:
+        data = _http_get_json(FORGE_PROMOTIONS_API, timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "forge_promotions")
+        return None
+    promos = data.get("promos", {}) if isinstance(data, dict) else {}
+    return promos.get(f"{mc_version}-recommended") or promos.get(f"{mc_version}-latest")
+
+
+def forge_universal_urls(mc_version, forge_build):
+    """Ссылки на universal jar (maven официальный + зеркала CurseForge CDN)."""
+    long_id = f"{mc_version}-{forge_build}"
+    urls = [("Maven Forge",
+             f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar")]
+    for base in CF_EDGE_BASES:
+        urls.append((base.split("//")[-1].split(".")[0],
+                     f"{base}/files/2576/948/forge-{long_id}-universal.jar"))
+    return urls
+
+
+def install_forge_profile(game_dir, mc_version, forge_build):
+    """Ставит Forge БЕЗ Java installer'а: profile-v2 + libraries + universal jar.
+
+    Лаунчер увидит версию `<mc>-forge-<build>` после finish_version_install.
+    Возвращает version_id или None.
+    """
+    game_dir = Path(game_dir)
+    version_id = f"{mc_version}-forge-{forge_build}"
+    vdir = game_dir / "versions" / version_id
+    prof_path = vdir / f"{version_id}.json"
+    long_id = f"{mc_version}-{forge_build}"
+
+    # 1. Официальный профиль (JSON от Mojang-формата) с maven Forge
+    profile = None
+    for url in (f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/win/server/profile.json",
+                f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/profile.json"):
+        try:
+            p = _http_get_json(url, timeout=60)
+            if p.get("libraries"):
+                profile = p
+                break
+        except Exception as e:
+            debug.dbg_exc(e, "install_forge_profile/fetch")
+    if profile is None:
+        warn("profile.json Forge недоступен — минимальный профиль (лаунчер докачает сам)")
+        profile = {"id": version_id, "inheritsFrom": mc_version, "jar": mc_version,
+                   "mainClass": "net.minecraftforge.userdev.LaunchTesting",
+                   "type": "release", "libraries": []}
+    profile["id"] = version_id
+    profile["inheritsFrom"] = mc_version
+    profile["jar"] = mc_version
+    if not profile.get("mainClass"):
+        profile["mainClass"] = "cpw.mods.bootstraplauncher.BootstrapLauncher"
+    vdir.mkdir(parents=True, exist_ok=True)
+    prof_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    ok(f"Профиль Forge создан: versions/{version_id}/")
+
+    # 2. Библиотеки профиля (Forge-артефакты — с maven.minecraftforge.net)
+    libs = profile.get("libraries", [])
+    info(f"Скачиваю библиотеки Forge ({len(libs)} шт.)...")
+    done = failed = 0
+    for l in libs:
+        if _download_lib(l, game_dir, extra_mirrors=[MAVEN_FORGE]):
+            done += 1
+        else:
+            failed += 1
+    ok(f"Библиотек: {done}, ошибок: {failed}")
+
+    # 3. Universal jar -> versions/<id>/<id>.jar (launchedVersionJar в profile.json)
+    art_path = None
+    for l in libs:
+        nm = l.get("name", "")
+        if nm.startswith("net.minecraftforge:forge:") and nm.endswith(":" + long_id):
+            art_path = l.get("downloads", {}).get("artifact", {}).get("path")
+            break
+    dest_jar = vdir / f"{version_id}.jar"
+    if not dest_jar.exists():
+        rel = art_path or f"net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar"
+        got = download_file([("Maven Forge", MAVEN_FORGE + rel)] + forge_universal_urls(mc_version, forge_build),
+                           dest_jar, "Forge universal", min_size_mb=1)
+        ok("Forge universal jar скачан") if got else warn("Universal jar не скачан — лаунчер докачает сам")
+    lp = game_dir / "launcher_profiles.json"
+    if not lp.exists():
+        lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
+    return version_id
+
+
+LUXIUM_FILES_API = "https://api.modrinth.com/v2/project/luxium/files"
+
+
+def _luxium_fallback_urls():
+    """Запасные прямые ссылки на Luxium .jar (CurseForge CDN, file 5208596)."""
+    return [(base, f"{base}/files/5208/596/Luxia-Shaders-forge-1.20.1-1.4.1.jar")
+            for base in CF_EDGE_BASES]
+
+
+def install_luxium_mod(game_dir):
+    """Luxium («Let there be light», шейдер-рендер для Forge 1.20.1) -> mods/.
+
+    Порядок: 1) локальный кэш WINE_DIR (сюда можно положить .jar из репо);
+    2) Modrinth API; 3) зеркала CurseForge CDN. SHA-1 проверяется, если есть.
+    """
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    # уже стоит?
+    for f in mods_dir.glob("*.jar"):
+        if "luxium" in f.name.lower() or "luxia" in f.name.lower():
+            ok(f"Luxium уже установлен: {f.name}")
+            return True
+
+    # 1. Локальный кэш / принесённый вручную .jar
+    for cand in sorted(WINE_DIR.glob("*uxi*.jar"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if cand.stat().st_size > 10 * 1024 and zipfile.is_zipfile(cand):
+            shutil.copy2(cand, mods_dir / cand.name)
+            ok(f"Luxium из локального кэша: {cand.name}")
+            return True
+
+    # 2. Modrinth: файлы проекта luxium, фильтр по side client + MC 1.20.1
+    try:
+        files = _http_get_json(LUXIUM_FILES_API + "?limit=100", timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "luxium/modrinth")
+        files = []
+    candidates = []
+    for fv in files if isinstance(files, list) else []:
+        sides = fv.get("loads") or []
+        if "client" not in sides:
+            continue
+        gvs = fv.get("game_versions") or []
+        # Luxium привязан к сборкам Forge 47.x (= MC 1.20.1): фильтруем по side-номеру
+        if "1.20.1" not in gvs and str(LUXIUM_MC_SIDE) not in "".join(map(str, gvs)):
+            continue
+        candidates.append(fv)
+    for fv in candidates:
+        url = fv.get("url")
+        filename = fv.get("filename", "luxium.jar")
+        sha1 = (fv.get("hashes") or {}).get("sha1", "")
+        dest = WINE_DIR / filename
+        mirrors = [("Modrinth", url)] + _luxium_fallback_urls()
+        if not (dest.exists() and (not sha1 or verify_sha1(dest, sha1)[0])):
+            _autofix_remove(dest) if dest.exists() else None
+            if not download_file(mirrors, dest, filename, min_size_mb=0):
+                continue
+            if sha1 and not verify_sha1(dest, sha1)[0]:
+                _autofix_remove(dest)
+                continue
+        shutil.copy2(dest, mods_dir / filename)
+        ok(f"Luxium установлен в mods/: {filename}")
+        return True
+
+    # 3. Только зеркала CurseForge (API Modrinth недоступен)
+    for name, url in _luxium_fallback_urls():
+        dest = WINE_DIR / Path(url).name
+        if download_file([(name, url)], dest, "Luxium (CurseForge)", min_size_mb=0) \
+                and zipfile.is_zipfile(dest):
+            shutil.copy2(dest, mods_dir / dest.name)
+            ok(f"Luxium установлен в mods/: {dest.name}")
+            return True
+    warn("Luxium скачать не удалось — положи luxium_*.jar в "
+         f"{WINE_DIR} и повтори (или скачай вручную с https://www.curseforge.com/minecraft/mc-mods/luxium)")
+    return False
+
+
+def _pick_ofps_release():
+    """Свежий релиз Optimized fps с Modrinth (.mrpack). Как _pick_fo_release."""
+    try:
+        versions = _http_get_json(OFPS_MODRINTH_API + "?limit=50", timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "ofps/modrinth")
+        raise RuntimeError(f"Modrinth API: {e}")
+    best = None
+    for v in versions if isinstance(versions, list) else []:
+        if v.get("version_type") != "release":
+            continue
+        files = v.get("files", [])
+        mr = next((f for f in files if f.get("filename", "").endswith(".mrpack")
+                   and f.get("env") != "server"), None)
+        if not mr:
+            continue
+        if not any("1.20" in gv for gv in v.get("game_versions", [])):
+            continue
+        if best is None:
+            best = v
+    if best is None:
+        raise RuntimeError("На Modrinth не найдено ни одного релиза Optimized fps (.mrpack)")
+    mr = next(f for f in best["files"] if f.get("filename", "").endswith(".mrpack"))
+    return {"version": best.get("version_number", ""),
+            "mrpack_url": mr["url"],
+            "mrpack_name": mr["filename"],
+            "size": mr.get("filesize", 0)}
+
+
+def unpack_mrpack_forge(mrpack_path, game_dir):
+    """Распаковка .mrpack в режиме Forge: без установки Fabric, с удалением Oculus.
+
+    Возвращает (mc_version, forge_build) или (None, None).
+    """
+    try:
+        with zipfile.ZipFile(mrpack_path, "r") as z:
+            if "modrinth.index.json" not in z.namelist():
+                err("modrinth.index.json не найден")
+                return None, None
+            manifest = json.loads(z.read("modrinth.index.json").decode("utf-8"))
+    except Exception as e:
+        debug.dbg_exc(e, "unpack_mrpack_forge/open")
+        err(f"Открыть .mrpack: {e}")
+        return None, None
+    deps = manifest.get("dependencies", {})
+    mc_version = deps.get("minecraft")
+    forge_build = deps.get("forge")
+    if not mc_version:
+        err("Не найдена версия Minecraft в манифесте")
+        return None, None
+    if not forge_build:
+        forge_build = _forge_build_for(mc_version)
+        if forge_build:
+            info(f"Версия Forge из promotions_slim: {forge_build}")
+    if not forge_build:
+        err("В модпаке нет зависимости forge и promotions_slim недоступен")
+        return mc_version, None
+
+    # ── список файлов: пропускаем Oculus (шейдер-мод на Iris — его заменяет Luxium)
+    def skip_entry(entry):
+        env = entry.get("env", {})
+        if env.get("client") == "unsupported":
+            return True
+        path = entry.get("path", "").lower()
+        if not path.startswith("mods/"):
+            return False
+        fname = path.rsplit("/", 1)[-1]
+        return fname.startswith("oculus") or "-oculus" in fname
+
+    files = [e for e in manifest.get("files", []) if not skip_entry(e)]
+    skipped = len(manifest.get("files", [])) - len(files)
+    info(f"MC {mc_version}, Forge {forge_build}; файлов: {len(files)} "
+         f"(пропущено Oculus/серверных: {skipped})")
+    game_dir = Path(game_dir)
+    downloaded = failed = 0
+    for entry in files:
+        path = entry.get("path", "")
+        dest = game_dir / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        hashes = entry.get("hashes", {})
+        sha512 = hashes.get("sha512")
+        if dest.exists() and sha512 and verify_sha512(dest, sha512)[0]:
+            downloaded += 1
+            continue
+        urls = entry.get("downloads", [])
+        if not urls:
+            failed += 1
+            continue
+        mirrors = [("direct", u) for u in urls]
+        if download_file(mirrors, dest, path.split("/")[-1], min_size_mb=0, silent=True):
+            if not sha512 or verify_sha512(dest, sha512)[0]:
+                downloaded += 1
+                continue
+            _autofix_remove(dest)
+            if download_file(mirrors, dest, path.split("/")[-1], min_size_mb=0, silent=True) \
+                    and verify_sha512(dest, sha512)[0]:
+                downloaded += 1
+                continue
+        failed += 1
+    ok(f"Модов: {downloaded}, ошибок: {failed}")
+    if failed and _ask_retry("скачать недостающие моды"):
+        again = unpack_mod_files({k: v for k, v in manifest.items()}, game_dir)
+        downloaded += again
+        failed = max(failed - again, 0)
+        ok(f"После автофикса: модов {downloaded}, ошибок {failed}")
+
+    # ── overrides (config, optionsshaders и т.п.)
+    try:
+        with zipfile.ZipFile(mrpack_path, "r") as z:
+            for prefix in ["overrides/", "client-overrides/"]:
+                for name in z.namelist():
+                    if name.startswith(prefix) and not name.endswith("/"):
+                        rel = name[len(prefix):]
+                        if not rel:
+                            continue
+                        target = game_dir / rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with z.open(name) as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+        ok("Overrides распакованы")
+    except Exception as e:
+        debug.dbg_exc(e, "unpack_mrpack_forge/overrides")
+        warn(f"Overrides: {e}")
+
+    # ── на всякий случай удаляем Oculus, если он лежал в папке mods ранее
+    removed = _remove_oculus_from_mods(game_dir)
+    if removed:
+        ok(f"Удалено старых копий Oculus: {removed}")
+    return mc_version, forge_build
+
+
+def _remove_oculus_from_mods(game_dir):
+    n = 0
+    for f in (Path(game_dir) / "mods").glob("*.jar"):
+        name = f.name.lower()
+        if name.startswith("oculus") or "-oculus" in name:
+            _autofix_remove(f)
+            n += 1
+    return n
+
+
+def setup_optimized_fps():
+    info(f"{BOLD}Скачивание Optimized fps (Forge-модпак){RESET}")
+    hint("Без мода Oculus — шейдеры рисует Luxium (Forge 1.20.1)")
+    try:
+        rel = _pick_ofps_release()
+    except Exception as e:
+        debug.dbg_exc(e, "setup_ofps")
+        err(f"{e}")
+        return False
+    info(f"Релиз: {rel['version']} ({rel['mrpack_name']}, {rel['size'] // 1024} КБ)")
+
+    found = choose_minecraft_dir(auto=True)
+    if found is None:
+        warn("Папка .minecraft (или game у Legacy) не найдена на системе.")
+        print()
+        hint("1. Запусти любой лаунчер (legacy / Prism) один раз — он создаст папку игры")
+        hint("2. Укажи путь вручную")
+        try:
+            manual = input(f"{YELLOW}Путь к .minecraft (Enter — отказаться): {RESET}").strip()
+        except (KeyboardInterrupt, EOFError):
+            manual = ""
+        if manual and Path(manual).expanduser().is_dir():
+            found = Path(manual).expanduser()
+        elif manual:
+            err("Такой папки нет")
+            return False
+        else:
+            hint("Повтори `ofps` после запуска лаунчера.")
+            return True
+    game_dir = Path(found)
+    (game_dir / "versions").mkdir(parents=True, exist_ok=True)
+    ok(f"Директория игры: {game_dir}")
+
+    dest = WINE_DIR / rel["mrpack_name"]
+    _autofix_clean_file(dest, min_bytes=10 * 1024)
+    if dest.exists() and not _validate_mrpack(dest):
+        warn("Кэш .mrpack повреждён — автофикс: перекачиваю")
+        _autofix_remove(dest)
+    mirrors = [("Modrinth", rel["mrpack_url"])]
+    if not (dest.exists() or download_file(mirrors, dest, "Optimized fps (.mrpack)", min_size_mb=0)):
+        err("Скачать .mrpack не удалось")
+        hint("Проверь сеть/VPN или скачай вручную: https://modrinth.com/modpack/optimized-fps/versions")
+        return False
+    if not _validate_mrpack(dest):
+        _autofix_remove(dest)
+        err("Скачанный файл не похож на валидный .mrpack")
+        return False
+    ok(f".mrpack скачан и проверен: {dest}")
+
+    mc_version, forge_build = unpack_mrpack_forge(dest, game_dir)
+    if not mc_version or not forge_build:
+        return False
+    version_id = install_forge_profile(game_dir, mc_version, forge_build)
+    if not version_id:
+        return False
+    install_luxium_mod(game_dir)
+    info("Доводим установку версии до конца (vanilla jar + профиль)...")
+    finish_version_install(game_dir, mc_version, version_id)
+    ok(f"Готово! Версия {version_id} появится в лаунчере")
+    hint("Шейдеры: команда `shaders` (Luxium читает обычные shaderpacks/*.zip)")
+    return True
+
+
+# ═══════════════════════════════════════════════════════════════════
 #  OPTIFINE
 # ═══════════════════════════════════════════════════════════════════
 
@@ -1358,6 +1748,7 @@ def cmd_minecraft():
         print(f"  {CYAN}7{RESET}) Автофикс игры (проверка + починка ошибок)")
         print(f"  {CYAN}8{RESET}) Миры → Диск D / ← Диск D (RED OS)")
         print(f"  {CYAN}9{RESET}) Установить шейдеры (shaderpacks)")
+        print(f"  {CYAN}10{RESET}) Optimized fps (Forge + Luxium, без Oculus)")
         print(f"  {CYAN}0{RESET}) Назад")
         try:
             choice = input(f"{YELLOW}Выбор: {RESET}").strip()
@@ -1385,6 +1776,8 @@ def cmd_minecraft():
         elif choice == "9":
             from modules.shaders import cmd_shaders
             cmd_shaders()
+        elif choice == "10":
+            setup_optimized_fps()
         elif choice == "0":
             return
         else:

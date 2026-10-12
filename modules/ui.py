@@ -23,7 +23,7 @@ from modules.launcher import (
 from modules.java import find_java, cmd_install_java
 from modules.minecraft import (
     cmd_minecraft, setup_fabulously_optimized, setup_optifine,
-    setup_prism, setup_legacy, cmd_fo_autofix,
+    setup_prism, setup_legacy, cmd_fo_autofix, setup_optimized_fps,
 )
 from modules.commands import (
     cmd_debug, cmd_debugreport, cmd_reset, cmd_vulkan, cmd_verify,
@@ -102,6 +102,7 @@ def print_help():
     print(f"{BOLD}── Minecraft ─────────────────────────────────────{RESET}")
     print(f"  {CYAN}minecraft{RESET}            — меню (все варианты)")
     print(f"  {CYAN}fo{RESET}                   — Fabulously Optimized")
+    print(f"  {CYAN}ofps{RESET}                 — Optimized fps (Forge + Luxium, без Oculus)")
     print(f"  {CYAN}fo-autofix{RESET}           — диагностика/починка .minecraft")
     print(f"  {CYAN}optifine{RESET}             — OptiFine")
     print(f"  {CYAN}prism{RESET}                — Prism Launcher")
@@ -180,6 +181,10 @@ COMMAND_REGISTRY = {
     "fo": lambda a="": setup_fabulously_optimized(),
     "майнкрафт fo": lambda a="": setup_fabulously_optimized(),
     "minecraft fo": lambda a="": setup_fabulously_optimized(),
+    "ofps": lambda a="": setup_optimized_fps(),
+    "оптимизированныйфпс": lambda a="": setup_optimized_fps(),
+    "майнкрафт ofps": lambda a="": setup_optimized_fps(),
+    "minecraft ofps": lambda a="": setup_optimized_fps(),
     "fo-autofix": lambda a="": cmd_fo_autofix(), "foautofix": lambda a="": cmd_fo_autofix(),
     "фо-автофикс": lambda a="": cmd_fo_autofix(), "автофикс": lambda a="": cmd_fo_autofix(),
     "optifine": lambda a="": setup_optifine(), "оф": lambda a="": setup_optifine(),
