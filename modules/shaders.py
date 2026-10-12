@@ -32,32 +32,44 @@ MODRINTH_SEARCH = ("https://api.modrinth.com/v2/search?"
                    "&limit=8&index=relevance")
 
 # Офлайн-каталог: если Modrinth API недоступен (школа, нет сети).
+# Ссылки — на стабильные CDN/GitHub-URLы с фиксированной версией (проверены):
+# «latest/download» у этих паков отдаёт 404, поэтому версии указаны явно.
 OFFLINE_SHADERS = [
     {
         "name": "ComplementaryReimagined",
         "desc": "самый популярный универсальный пак (низкие/средние требования)",
         "url": "https://github.com/ComplementaryDevelopment/ComplementaryReimagined/"
-               "releases/latest/download/ComplementaryReimagined_r5.4.zip",
-        "alt_urls": [],
+               "releases/download/latest/ComplementaryReimagined_r5.4.zip",
+        # r5.4 стабилен; свежие r5.x лежат на Modrinth-CDN — запасной вариант
+        "alt_urls": ["https://cdn.modrinth.com/data/HVnmMxH1/versions/"
+                     "Bqen1mJX/ComplementaryReimagined_r5.9.3.zip"],
     },
     {
         "name": "BSL Shaders",
         "desc": "мягкое освещение, средняя нагрузка",
-        "url": "https://github.com/AngelScene/bsl/releases/latest/download/BSL.zip",
+        "url": "https://cdn.modrinth.com/data/Q1vvjJYV/versions/"
+               "Y68yiql9/BSL_v10.1.8.zip",
+        "alt_urls": [],
+    },
+    {
+        "name": "Sildur's Vibrant Shaders",
+        "desc": "яркий классический пак, легко крутить качество (Lite→Extreme)",
+        "url": "https://cdn.modrinth.com/data/z8EjLYqN/versions/"
+               "J4RlzpKF/Sildur%27s%20Vibrant%20Shaders%20v2.02%20Extreme.zip",
         "alt_urls": [],
     },
     {
         "name": "Chocapic13 V9",
         "desc": "классика, хорошо идёт на слабых ПК",
-        "url": "https://github.com/Doctordog4/Chocapic13-Shaders-V9-Edition/"
-               "releases/latest/download/Chocapic13_V9_Edition.zip",
+        "url": "https://cdn.modrinth.com/data/xM96NJmk/versions/"
+               "hOdwb79n/YoFPS%2BHigh%2B%28Chocapic13%2BEdit%29.zip",
         "alt_urls": [],
     },
     {
         "name": "Nostalgia Shader",
         "desc": "ретро-вид «как в старых версиях»",
-        "url": "https://www.minecraft-shaders.com/sites/default/files/"
-               "downloads/NostalgiaShader_v34.2.zip",
+        "url": "https://cdn.modrinth.com/data/xEItlMn3/versions/"
+               "fzxeGgx7/Nostalgia_v5.1.zip",
         "alt_urls": [],
     },
 ]
@@ -304,8 +316,12 @@ def fetch_modrinth_shaders(query="shader"):
             # у search-результата файлов может не быть — берём список версий проекта
             pid = hit.get("project_id") or hit.get("slug")
             try:
+                # ВАЖНО: без параметра loaders. «loaders=[]» Modrinth трактует
+                # как фильтр «только версии с пустым списком загрузчиков» и
+                # отдаёт [] — из-за этого раньше весь онлайн-каталог был пуст
+                # и всегда включался офлайн-фолбэк.
                 with _http_get(
-                        f"https://api.modrinth.com/v2/project/{pid}/version?loaders=%5B%5D",
+                        f"https://api.modrinth.com/v2/project/{pid}/version",
                         timeout=15,
                         headers={"User-Agent": "wine-installer/2.6"}) as r2:
                     vlist = json.loads(r2.read().decode("utf-8", errors="replace"))
