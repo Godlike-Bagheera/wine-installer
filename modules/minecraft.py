@@ -17,6 +17,7 @@ from modules.config import (
     LEGACY_JAR_MIRRORS, LEGACY_JAR_MIN_SIZE,
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
+    OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES,
 )
 from modules import net
 from modules.download import download_file
@@ -518,8 +519,16 @@ def _maven_path(coord):
     return f"{g.replace('.', '/')}/{a}/{v}/{a}-{v}.jar"
 
 
-def _download_lib(lib_entry, game_dir):
-    """Скачивает одну библиотеку профиля Fabric в libraries/. Возвращает True/False."""
+MAVEN_FORGE = "https://maven.minecraftforge.net/"
+
+
+def _download_lib(lib_entry, game_dir, extra_mirrors=None):
+    """Скачивает одну библиотеку профиля (Fabric/Forge) в libraries/.
+
+    extra_mirrors — доп. maven-базы (например maven.minecraftforge.net для
+    библиотек Forge, которых нет на fabric-maven/Central).
+    Возвращает True/False.
+    """
     dl = lib_entry.get("downloads", {}) or {}
     art = dl.get("artifact") or {}
     rel = art.get("path")
@@ -534,6 +543,8 @@ def _download_lib(lib_entry, game_dir):
     urls = []
     if art.get("url"):
         urls.append(("direct", art["url"]))
+    for base in (extra_mirrors or []):
+        urls.append((base.rstrip("/").split("//")[-1], base + rel))
     urls.append(("maven.fabricmc.net", MAVEN_FABRIC + rel))
     urls.append(("Maven Central", MAVEN_CENTRAL + rel))
     dest.parent.mkdir(parents=True, exist_ok=True)

@@ -321,6 +321,20 @@ WINE_MONO_MIRRORS = [
 # prerelease=False и additional фильтрами в именах тегов/файлов.
 FO_GITHUB_API = "https://api.github.com/repos/Fabulously-Optimized/fabulously-optimized/releases"
 FO_MODRINTH_API = "https://api.modrinth.com/v2/project/fabulously-optimized/version"
+
+# Optimized fps (Forge-модпак оптимизации, аналог FO для Forge) — Modrinth.
+# Ставится без мода Oculus (шейдер-мод на Iris) и с шейдер-модом Luxium
+# (CurseForge, только 1.20.1 Forge) — команда `ofps`.
+OFPS_MODRINTH_API = "https://api.modrinth.com/v2/project/optimized-fps/version"
+# Minecraft-side номер сборки Forge для Luxium (47.x == MC 1.20.1).
+LUXIUM_MC_SIDE = 47
+# Прямые зеркала .jar с CurseForge CDN (официальный адрес edge.forgecdn.net +
+# публичные mirror-домены). Итоговый путь: <база>/files/<id//1000>/<id%1000>/<имя>.jar
+CF_EDGE_BASES = [
+    "https://edge.forgecdn.net",
+    "https://media.curseforge.com",
+    "https://addons-ecs.forgesvc.net",
+]
 OPTIFINE_PAGE = "https://optifine.net/downloads"
 FABRIC_META = "https://meta.fabricmc.net/v2/versions/installer"
 FABRIC_MAVEN = "https://maven.fabricmc.net/net/fabricmc/fabric-installer"
