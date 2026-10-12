@@ -17,7 +17,7 @@ from modules.config import (
     LEGACY_JAR_MIRRORS, LEGACY_JAR_MIN_SIZE,
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
-    OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES,
+    OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
 )
 from modules import net
 from modules.download import download_file
@@ -1188,11 +1188,34 @@ def _luxium_fallback_urls():
             for base in CF_EDGE_BASES]
 
 
+def _luxium_local_jars():
+    """Локальные .jar Luxium: корень репозитория (git clone) + кэш WINE_DIR."""
+    found = []
+    for base in (REPO_ROOT, WINE_DIR):
+        try:
+            if not base.is_dir():
+                continue
+            for p in sorted(base.glob("*uxi*.jar"),
+                            key=lambda p: p.stat().st_mtime, reverse=True):
+                # имя с подстрокой "luxi"/"luxia" (Luxium / Luxia-Shaders)
+                low = p.name.lower()
+                if ("luxi" not in low and "luxia" not in low) \
+                        or p.stat().st_size <= 10 * 1024 \
+                        or not zipfile.is_zipfile(p):
+                    continue
+                if not any(p.name == q.name for q in found):
+                    found.append(p)
+        except Exception as e:
+            debug.dbg_exc(e, "luxium/local")
+    return found
+
+
 def install_luxium_mod(game_dir):
     """Luxium («Let there be light», шейдер-рендер для Forge 1.20.1) -> mods/.
 
-    Порядок: 1) локальный кэш WINE_DIR (сюда можно положить .jar из репо);
-    2) Modrinth API; 3) зеркала CurseForge CDN. SHA-1 проверяется, если есть.
+    Порядок: 1) .jar рядом с кодом (корень репозитория после `git clone`);
+    2) локальный кэш WINE_DIR; 3) Modrinth API; 4) зеркала CurseForge CDN.
+    SHA-1 проверяется, если есть.
     """
     mods_dir = Path(game_dir) / "mods"
     mods_dir.mkdir(parents=True, exist_ok=True)
@@ -1202,12 +1225,11 @@ def install_luxium_mod(game_dir):
             ok(f"Luxium уже установлен: {f.name}")
             return True
 
-    # 1. Локальный кэш / принесённый вручную .jar
-    for cand in sorted(WINE_DIR.glob("*uxi*.jar"), key=lambda p: p.stat().st_mtime, reverse=True):
-        if cand.stat().st_size > 10 * 1024 and zipfile.is_zipfile(cand):
-            shutil.copy2(cand, mods_dir / cand.name)
-            ok(f"Luxium из локального кэша: {cand.name}")
-            return True
+    # 1-2. Локальные файлы: сначала из клонированного репо, затем из кэша
+    for cand in _luxium_local_jars():
+        shutil.copy2(cand, mods_dir / cand.name)
+        ok(f"Luxium из локального файла: {cand.name}")
+        return True
 
     # 2. Modrinth: файлы проекта luxium, фильтр по side client + MC 1.20.1
     try:
