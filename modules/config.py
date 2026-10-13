@@ -401,18 +401,23 @@ def embeddium_version_range():
 
 # Зеркала cdn.modrinth.com (в РФ CDN может блокироваться). API modrinth.com
 # при этом остаётся доступен, поэтому проксируем только URL самих файлов.
-MRCDN_PROXIES = [
-    "https://mirror.ileo.dev/",
-    "https://gh-proxy.com/",
-    "https://ghfast.top/",
-    "https://ghproxy.net/",
-]
+# Зеркала cdn.modrinth.com. ВНИМАНИЕ (проверено живыми запросами):
+# gh-прокси (gh-proxy.com / ghfast.top / ghproxy.net) проксируют ТОЛЬКО
+# github.com — на Modrinth CDN они отдают 403/404; mirror.ileo.dev не
+# резолвится. Поэтому список пуст: честнее один раз попробовать прямой
+# URL, чем гонять пользователя по заведомо мёртвым зеркалам. Если
+# появится проверенное рабочее зеркало cdn.modrinth.com — добавь сюда
+# префикс (он оборачивает полный URL, как gh-прокси для GitHub).
+MRCDN_PROXIES = []
 
 
 def modrinth_file_mirrors(url):
     """[(label, url)] для файла с cdn.modrinth.com: зеркала + прямой адрес.
 
-    Прокси-префиксы оборачивают полный URL (как gh-прокси для GitHub).
+    Рабочих публичных зеркал cdn.modrinth.com не существует (см. комментарий
+    к MRCDN_PROXIES), поэтому всегда возвращается только прямой URL. Если
+    CDN блокируется провайдером — единственный надёжный путь: положить jar
+    локально (см. install_embeddium_mod / README).
     Для прочих доменов возвращает [] — подмешивать нечего.
     """
     if "cdn.modrinth.com" not in (url or ""):

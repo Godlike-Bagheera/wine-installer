@@ -1454,7 +1454,8 @@ def install_embeddium_mod(game_dir):
          — офлайн, без сети;
       3) Modrinth files API: версия фильтруется по versionRange из mods.toml
          Luxium (embeddium_version_range()) + game_versions 1.20.1 + sha1;
-         скачивание файла идёт через зеркала MRCDN_PROXIES, прямой URL — последним.
+         скачивание — прямой URL cdn.modrinth.com (рабочих публичных зеркал
+         CDN не существует, см. MRCDN_PROXIES в config.py).
     При неудаче — честный False + подсказка, куда положить jar.
     """
     mods_dir = Path(game_dir) / "mods"
@@ -1516,6 +1517,10 @@ def install_embeddium_mod(game_dir):
         if not mirrors:
             continue
         if dest.exists() and sha1 and not verify_sha1(dest, sha1)[0]:
+            _autofix_remove(dest)
+        elif dest.exists() and not zipfile.is_zipfile(dest):
+            # битый кэш без sha1 (например, HTML-заглушка прокси) — иначе
+            # download_file сочтёт его «уже скачанным» и цикл не сойдётся
             _autofix_remove(dest)
         if not (dest.exists() or download_file(mirrors, dest,
                                                f"Embeddium ({filename})",
