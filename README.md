@@ -31,7 +31,9 @@ bash install.sh
 - 🧩 Winetricks: автофиксы отсутствующих DLL (vcrun*, d3dx*, xact, ...)
 - ⛏ Minecraft: Prism, Legacy Launcher, Fabulously Optimized, Optimized fps
   (`ofps`: Forge 1.20.1 без Oculus, шейдер-мод Luxium — берётся из файла
-  `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно),
+  `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно;
+  обязательная зависимость Embeddium подхватывается с любого `*embeddium*.jar`
+  в корне репо/кэше, а при скачивании с Modrinth используются зеркала CDN),
   OptiFine, Fabric
 - ☕ Портативная JDK 17 (Temurin) для OptiFine installer
 - 🎯 GameMode, MangoHud, gamescope (опционально, через `config.py`)

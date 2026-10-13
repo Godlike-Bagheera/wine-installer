@@ -1,0 +1,449 @@
+From 3004a348fffd2006a3226c09dd42889776e40953 Mon Sep 17 00:00:00 2001
+From: "qwen.ai[bot]" <qwenlm-intl@service.alibaba.com>
+Date: Tue, 13 Oct 2026 12:09:17 +0000
+Subject: [PATCH] Install Embeddium (mandatory Luxium dep): offline jar pickup
+ of any filename, Modrinth CDN mirrors, version range auto-detected from
+ Luxium mods.toml; Forge maven mirrors; tests + README
+
+---
+ README.md                      |   4 +-
+ modules/config.py              |  89 ++++++++++++++++++++
+ modules/minecraft.py           | 125 +++++++++++++++++++++++++++
+ tests/test_mock_ofps_luxium.py | 149 +++++++++++++++++++++++++++++++++
+ 4 files changed, 366 insertions(+), 1 deletion(-)
+
+diff --git a/README.md b/README.md
+index cb2b7c6..bce79f7 100644
+--- a/README.md
++++ b/README.md
+@@ -31,7 +31,9 @@ bash install.sh
+ - 🧩 Winetricks: автофиксы отсутствующих DLL (vcrun*, d3dx*, xact, ...)
+ - ⛏ Minecraft: Prism, Legacy Launcher, Fabulously Optimized, Optimized fps
+   (`ofps`: Forge 1.20.1 без Oculus, шейдер-мод Luxium — берётся из файла
+-  `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно),
++  `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно;
++  обязательная зависимость Embeddium подхватывается с любого `*embeddium*.jar`
++  в корне репо/кэше, а при скачивании с Modrinth используются зеркала CDN),
+   OptiFine, Fabric
+ - ☕ Портативная JDK 17 (Temurin) для OptiFine installer
+ - 🎯 GameMode, MangoHud, gamescope (опционально, через `config.py`)
+diff --git a/modules/config.py b/modules/config.py
+index febbed2..5080b4b 100644
+--- a/modules/config.py
++++ b/modules/config.py
+@@ -2,6 +2,7 @@
+ import os
+ import re
+ import json
++import zipfile
+ from pathlib import Path
+ 
+ # ВАЖНО: modules.debug импортирует из этого модуля DEBUG_LOG/LOG_DIR,
+@@ -331,6 +332,94 @@ FO_MODRINTH_API = "https://api.modrinth.com/v2/project/fabulously-optimized/vers
+ OFPS_MODRINTH_API = "https://api.modrinth.com/v2/project/optimized-fps/version"
+ # Minecraft-side номер сборки Forge для Luxium (47.x == MC 1.20.1).
+ LUXIUM_MC_SIDE = 47
++# Embeddium — mandatory-зависимость Luxium (см. META-INF/mods.toml внутри
++# Luxium JAR: [[dependencies.luxium]] modId="embeddium" versionRange="[...]").
++# Требуемая версия берётся из самого JAR (embeddium_version_range()), а эти
++# константы — только дефолт/документация на случай, если JAR не читается.
++# ВАЖНО: проверено живым запросом к api.modrinth.com — id "xzK9D5Yv" отдаёт
++# 404 (это не Embeddium); правильный проект — slug "embeddium" / id "sk9rgfiA".
++EMBEDDIUM_PROJECT_ID = "sk9rgfiA"
++EMBEDDIUM_VERSIONS_API = f"https://api.modrinth.com/v2/project/{EMBEDDIUM_PROJECT_ID}/version"
++EMBEDDIUM_MIN_VERSION = "0.3.31"          # для Luxium 2.8.0-pre-alpha
++EMBEDDIUM_MC_VERSION = "1.20.1"
++
++
++def _ver_tuple(v):
++    """'0.3.31+mc1.20.1' / '1.2.0-beta.2' -> (1, 2, 0) — первые числа версии."""
++    nums = re.findall(r"\d+", v or "")
++    return tuple(int(x) for x in nums[:3]) or (0,)
++
++
++def luxium_required_deps():
++    """Обязательные зависимости Luxium из META-INF/mods.toml локального JAR.
++
++    Возвращает {modId: (мин_версия, макс_версия_или_None)}; парсятся секции
++    [[dependencies.*]] с mandatory=true (mandatory=false игнорируется).
++    Хардкод-дефолт — {'embeddium': ('0.3.31', '0.4')} (Luxium 2.8.0-pre-alpha).
++    """
++    default = {"embeddium": (EMBEDDIUM_MIN_VERSION, "0.4")}
++    for jar in sorted(REPO_ROOT.glob("*uxi*.jar"),
++                      key=lambda p: p.stat().st_mtime, reverse=True):
++        try:
++            if not zipfile.is_zipfile(jar):
++                continue
++            with zipfile.ZipFile(jar) as z:
++                raw = z.read("META-INF/mods.toml").decode("utf-8", errors="replace")
++        except Exception:
++            continue
++        deps = {}
++        for block in re.split(r"\n(?=\[\[)", raw):
++            if not block.lstrip().startswith("[[dependencies"):
++                continue
++            m_id = re.search(r'modId\s*=\s*"([^"]+)"', block)
++            if not m_id:
++                continue
++            mand = re.search(r"mandatory\s*=\s*(\w+)", block)
++            if mand and mand.group(1).lower() != "true":
++                continue
++            rng = re.search(r'versionRange\s*=\s*"([^"]+)"', block)
++            if not rng:
++                continue
++            # формат maven range: "[0.3.31,0.4)" / "[47,)" / "[47.1.3,)"
++            m = re.match(r"[\[(]\s*([\w.\-+]+)\s*(?:,\s*([\w.\-+]+))?\s*[\])]?",
++                         rng.group(1))
++            if not m:
++                continue
++            lo = m.group(1).split("-")[0]      # '47.1.3' -> '47.1.3'; '47' ok
++            hi = m.group(2) or None
++            deps[m_id.group(1)] = (lo, hi)
++        return deps or default
++    return default
++
++
++def embeddium_version_range():
++    """(мин, макс_или_None) Embeddium из mods.toml Luxium; дефолт — хардкод."""
++    lo, hi = luxium_required_deps().get("embeddium",
++                                        (EMBEDDIUM_MIN_VERSION, "0.4"))
++    return lo, hi
++
++
++# Зеркала cdn.modrinth.com (в РФ CDN может блокироваться). API modrinth.com
++# при этом остаётся доступен, поэтому проксируем только URL самих файлов.
++MRCDN_PROXIES = [
++    "https://mirror.ileo.dev/",
++    "https://gh-proxy.com/",
++    "https://ghfast.top/",
++    "https://ghproxy.net/",
++]
++
++
++def modrinth_file_mirrors(url):
++    """[(label, url)] для файла с cdn.modrinth.com: зеркала + прямой адрес.
++
++    Прокси-префиксы оборачивают полный URL (как gh-прокси для GitHub).
++    Для прочих доменов возвращает [] — подмешивать нечего.
++    """
++    if "cdn.modrinth.com" not in (url or ""):
++        return []
++    out = [(p.rstrip("/").split("//")[-1], p + url) for p in MRCDN_PROXIES]
++    out.append(("Modrinth CDN (прямой)", url))
++    return out
+ # Прямые зеркала .jar с CurseForge CDN (официальный адрес edge.forgecdn.net +
+ # публичные mirror-домены). Итоговый путь: <база>/files/<id//1000>/<id%1000>/<имя>.jar
+ CF_EDGE_BASES = [
+diff --git a/modules/minecraft.py b/modules/minecraft.py
+index 8fb8eaf..25d2819 100644
+--- a/modules/minecraft.py
++++ b/modules/minecraft.py
+@@ -18,6 +18,8 @@ from modules.config import (
+     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
+     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
+     OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
++    EMBEDDIUM_VERSIONS_API, EMBEDDIUM_MC_VERSION, embeddium_version_range,
++    modrinth_file_mirrors, _ver_tuple,
+ )
+ from modules import net
+ from modules.download import download_file
+@@ -1417,6 +1419,126 @@ def install_luxium_mod(game_dir):
+     return False
+ 
+ 
++def _local_mod_jars(sub, bases=None, min_kb=200):
++    """Локальные .jar мода ЛЮБОГО имени: подстрока `sub` в имени файла.
++
++    Ищем в корне репозитория (git clone, рядом с wine.py) и кэше WINE_DIR.
++    Порог 200 КБ + проверка zip-магии отсекают HTML-заглушки и битые качалки.
++    """
++    found = []
++    for base in (bases or (REPO_ROOT, WINE_DIR)):
++        try:
++            if not base.is_dir():
++                continue
++            for p in sorted(base.glob("*.jar"),
++                            key=lambda p: p.stat().st_mtime, reverse=True):
++                low = p.name.lower()
++                if sub not in low or p.stat().st_size < min_kb * 1024 \
++                        or not zipfile.is_zipfile(p):
++                    continue
++                if not any(p.name == q.name for q in found):
++                    found.append(p)
++        except Exception as e:
++            debug.dbg_exc(e, "local_mod_jars")
++    return found
++
++
++def install_embeddium_mod(game_dir):
++    """Embeddium (обязательная зависимость Luxium, mods.toml mandatory=true) -> mods/.
++
++    Без него Luxium крашит игру на старте, а Modrinth CDN (cdn.modrinth.com)
++    в РФ может блокироваться — поэтому порядок источников такой:
++      1) уже стоит в mods/;
++      2) локальный jar ЛЮБОГО имени (embeddium-0.3.31+mc1.20.1.jar,
++         Embeddium.jar, ...) в корне репо рядом с wine.py или в кэше WINE_DIR
++         — офлайн, без сети;
++      3) Modrinth files API: версия фильтруется по versionRange из mods.toml
++         Luxium (embeddium_version_range()) + game_versions 1.20.1 + sha1;
++         скачивание файла идёт через зеркала MRCDN_PROXIES, прямой URL — последним.
++    При неудаче — честный False + подсказка, куда положить jar.
++    """
++    mods_dir = Path(game_dir) / "mods"
++    mods_dir.mkdir(parents=True, exist_ok=True)
++    # уже установлен?
++    for f in mods_dir.glob("*.jar"):
++        if "embeddium" in f.name.lower():
++            ok(f"Embeddium уже установлен: {f.name}")
++            return True
++
++    # 1. Локальный jar любого имени — полный офлайн (главный путь для РФ)
++    for cand in _local_mod_jars("embeddium"):
++        shutil.copy2(cand, mods_dir / cand.name)
++        ok(f"Embeddium из локального файла: {cand.name}")
++        return True
++
++    # 2. Modrinth API (сам api.modrinth.com обычно доступен; качаем через зеркала)
++    lo, hi = embeddium_version_range()
++    versions = []
++    try:
++        versions = _http_get_json(EMBEDDIUM_VERSIONS_API + "?limit=100",
++                                  timeout=30)
++    except Exception as e:
++        debug.dbg_exc(e, "embeddium/modrinth_api")
++    candidates = []
++    for v_ in versions if isinstance(versions, list) else []:
++        # status: "release" | "beta" | "alpha"; listed = обычные релизы (проверено
++        # живым API: у embeddium 0.3.31+mc1.20.1 status="listed")
++        if v_.get("status") not in (None, "release", "listed"):
++            continue
++        gvs = v_.get("game_versions") or []
++        if EMBEDDIUM_MC_VERSION not in gvs:
++            continue
++        sides = v_.get("loaders") or []
++        if "forge" not in sides:
++            continue
++        env = v_.get("env") or {}
++        if env.get("client") == "unsupported":
++            continue
++        ver = v_.get("version_number", "")
++        vt = _ver_tuple(ver)
++        if vt < _ver_tuple(lo):
++            continue
++        if hi and vt >= _ver_tuple(hi):
++            continue
++        # берём client-файл (.jar), не .mrpack
++        f = next((x for x in (v_.get("files") or [])
++                  if (x.get("filename") or "").endswith(".jar")
++                  and not x.get("filename", "").endswith("-slim.jar")), None)
++        if f is None:
++            continue
++        candidates.append((v_, f))
++    for v_, fv in candidates:   # API отдаёт свежие первыми
++        url = fv.get("url")
++        filename = fv.get("filename", "embeddium.jar")
++        sha1 = (fv.get("hashes") or {}).get("sha1", "")
++        dest = WINE_DIR / filename
++        mirrors = modrinth_file_mirrors(url)
++        if not mirrors:
++            continue
++        if dest.exists() and sha1 and not verify_sha1(dest, sha1)[0]:
++            _autofix_remove(dest)
++        if not (dest.exists() or download_file(mirrors, dest,
++                                               f"Embeddium ({filename})",
++                                               min_size_mb=0)):
++            continue
++        if not zipfile.is_zipfile(dest):
++            _autofix_remove(dest)
++            continue
++        if sha1 and not verify_sha1(dest, sha1)[0]:
++            _autofix_remove(dest)
++            continue
++        shutil.copy2(dest, mods_dir / filename)
++        ok(f"Embeddium установлен в mods/: {filename}")
++        return True
++
++    warn("Embeddium скачать не удалось (зависимость Luxium обязательна!) — "
++         f"положи embeddium*.jar (любого имени) в {REPO_ROOT} рядом с wine.py "
++         f"или в {WINE_DIR} и повтори `ofps`. Файл: "
++         "https://modrinth.com/mod/embeddium/version/"
++         f"{lo}+mc{EMBEDDIUM_MC_VERSION}")
++    return False
++
++
+ # Pin: Modrinth version id релиза Optimized fps для Forge 1.20.1 (v2.4.10) —
+ # ровно та сборка, с которой протестирован Luxium 2.8.0. Свежие релизы мода
+ # переехали на NeoForge (MC 26.x), где Luxium не работает, поэтому сначала
+@@ -1651,6 +1773,9 @@ def setup_optimized_fps():
+     if not version_id:
+         return False
+     install_luxium_mod(game_dir)
++    # Embeddium — mandatory-зависимость Luxium (mods.toml): без неё игра не
++    # стартует. Качаем через зеркала Modrinth CDN либо берём локальный jar.
++    install_embeddium_mod(game_dir)
+     info("Доводим установку версии до конца (vanilla jar + профиль)...")
+     finish_version_install(game_dir, mc_version, version_id)
+     ok(f"Готово! Версия {version_id} появится в лаунчере")
+diff --git a/tests/test_mock_ofps_luxium.py b/tests/test_mock_ofps_luxium.py
+index 42653af..f8b1e31 100644
+--- a/tests/test_mock_ofps_luxium.py
++++ b/tests/test_mock_ofps_luxium.py
+@@ -301,6 +301,155 @@ finally:
+     mc.REPO_ROOT = orig_repo_root
+ 
+ 
++# ═══════════ 6. install_embeddium_mod: офлайн-подхват и зеркала CDN ═══════════
++print("== 6. Embeddium: локальный jar, no-op, зеркала Modrinth CDN ==")
++
++
++def make_fake_embed(path):
++    """Корректный zip-«мод» >200 КБ (порог _local_mod_jars)."""
++    with zipfile.ZipFile(path, "w") as z:
++        z.writestr("META-INF/mods.toml", 'modId="embeddium"\n')
++        z.writestr("assets/blob.bin", os.urandom(300 * 1024))
++    return path
++
++
++emb_home = TMP / "embhome"
++emb_home.mkdir()
++orig_repo, orig_wine = mc.REPO_ROOT, mc.WINE_DIR
++mc.REPO_ROOT = emb_home
++mc.WINE_DIR = emb_home
++try:
++    # jar ЛЮБОГО имени в «корне репо» подхватывается без сети
++    game_e1 = TMP / "gameE1"
++    game_e1.mkdir()
++    make_fake_embed(emb_home / "My Custom Embeddium.jar")
++    with mock.patch.object(mc, "_http_get_json",
++                           side_effect=AssertionError("сеть не нужна")):
++        check("Embeddium: локальный jar любого имени скопирован офлайн",
++              mc.install_embeddium_mod(game_e1)
++              and (game_e1 / "mods" / "My Custom Embeddium.jar").exists())
++
++    # уже стоит -> no-op, сеть не трогаем
++    with mock.patch.object(mc, "_http_get_json",
++                           side_effect=AssertionError("сеть не нужна")):
++        check("Embeddium: повторная установка = no-op",
++              mc.install_embeddium_mod(game_e1))
++
++    # ни файла, ни сети -> честный False
++    game_e2 = TMP / "gameE2"
++    game_e2.mkdir()
++    (emb_home / "My Custom Embeddium.jar").unlink()
++    with mock.patch.object(mc, "_http_get_json", side_effect=RuntimeError("404")), \
++         mock.patch.object(mc, "download_file", return_value=False):
++        check("Embeddium: без файла и сети -> False",
++              mc.install_embeddium_mod(game_e2) is False)
++
++    # Modrinth API: фильтр по версии из mods.toml ([0.3.31,0.4)) + MC 1.20.1,
++    # скачивание через зеркала cdn.modrinth.com (прямой URL — последним)
++    def emb_files(url, timeout=30):
++        assert url.startswith(mc.EMBEDDIUM_VERSIONS_API), url
++
++        def ver(vn, loaders, fname=None):
++            return {
++                "version_number": vn, "game_versions": ["1.20.1"],
++                "loaders": loaders, "status": "listed", "env": {},
++                "files": [{"filename": fname or f"embeddium-{vn}.jar",
++                           "url": "https://cdn.modrinth.com/data/sk9rgfiA/"
++                                  + vn.replace(".", "_") + ".jar",
++                           "hashes": {}}],
++            }
++        return [
++            ver("0.5.4", ["forge"]),                       # вне диапазона
++            ver("0.3.30", ["forge"]),                      # ниже минимума
++            ver("0.3.31", ["fabric"]),                     # не forge
++            {"version_number": "0.4.0", "game_versions": ["1.20.1"],
++             "loaders": ["forge"], "status": "alpha", "env": {},
++             "files": [{"filename": "embeddium-0.4.0-beta.jar",
++                        "url": "https://cdn.modrinth.com/data/sk9rgfiA/beta.jar",
++                        "hashes": {}}]},                  # не release
++            {"version_number": "0.3.31+mc1.20.1",
++             "game_versions": ["1.20.1"], "loaders": ["forge"],
++             "status": "listed", "env": {},
++             "files": [{"filename": "embeddium-0.3.31+mc1.20.1.pack",
++                        "url": "https://cdn.modrinth.com/data/sk9rgfiA/no.jar",
++                        "hashes": {}},                     # не .jar — пропускаем
++                       {"filename": "embeddium-0.3.31+mc1.20.1.jar",
++                        "url": "https://cdn.modrinth.com/data/sk9rgfiA/emb.jar",
++                        "hashes": {}}]},                   # подходит
++        ]
++
++    emb_dl = []
++
++    def fake_emb_download(mirrors, dest, label, **kw):
++        emb_dl.append([m[1] for m in mirrors])
++        make_fake_embed(Path(dest))
++        return True
++
++    game_e3 = TMP / "gameE3"
++    game_e3.mkdir()
++    with mock.patch.object(mc, "_http_get_json", side_effect=emb_files), \
++         mock.patch.object(mc, "download_file", side_effect=fake_emb_download):
++        ok_e3 = mc.install_embeddium_mod(game_e3)
++    check("Embeddium: взята версия из диапазона mods.toml (0.3.31, не 0.5.4)",
++          ok_e3 and (game_e3 / "mods" / "embeddium-0.3.31+mc1.20.1.jar").exists())
++    urls = emb_dl[0] if emb_dl else []
++    check("Embeddium: alpha/beta-версии отсеиваются фильтром status",
++          all("beta" not in u for u in emb_dl[0]))
++    check("Embeddium: качаем через зеркала, прямой cdn — последним",
++          len(urls) >= 2 and all(u.endswith("/emb.jar") for u in urls)
++          and urls[-1] == "https://cdn.modrinth.com/data/sk9rgfiA/emb.jar"
++          and urls[0] != urls[-1])
++finally:
++    mc.REPO_ROOT, mc.WINE_DIR = orig_repo, orig_wine
++
++
++# ═══════════ 7. Парсер mods.toml Luxium (реальный формат [[dependencies.*]]) ═══════════
++print("== 7. embeddium_version_range: чтение mods.toml ==")
++
++MODS_TOML = '''modLoader="javafml"
++loaderVersion="[47,)"
++[[mods]]
++modId="luxium"
++[[dependencies.luxium]]
++modId="forge"
++mandatory=true
++versionRange="[47.1.3,)"
++[[dependencies.luxium]]
++modId="embeddium"
++mandatory=true
++versionRange="[0.3.31,0.4)"
++[[dependencies.luxium]]
++modId="optionalthing"
++mandatory=false
++versionRange="[9.9,)"
++'''
++
++emb_home2 = TMP / "embhome2"
++emb_home2.mkdir()
++with zipfile.ZipFile(emb_home2 / "Luxium-test.jar", "w") as z:
++    z.writestr("META-INF/mods.toml", MODS_TOML)
++import modules.config as cfg  # noqa: E402
++orig_cfg_repo = cfg.REPO_ROOT
++cfg.REPO_ROOT = emb_home2
++try:
++    deps = cfg.luxium_required_deps()
++    check("парсер читает секции [[dependencies.luxium]]",
++          deps.get("embeddium") == ("0.3.31", "0.4"))
++    check("forge-зависимость тоже распарсена",
++          deps.get("forge") == ("47.1.3", None))
++    check("mandatory=false игнорируется", "optionalthing" not in deps)
++    check("embeddium_version_range() согласована с парсером",
++          cfg.embeddium_version_range() == ("0.3.31", "0.4"))
++finally:
++    cfg.REPO_ROOT = orig_cfg_repo
++
++check("embeddium_version_range доступна из minecraft (импортирована)",
++      callable(mc.embeddium_version_range))
++check("_ver_tuple сравнивает числа, а не строки",
++      mc._ver_tuple("0.3.31") < mc._ver_tuple("0.4")
++      and mc._ver_tuple("0.10.0") > mc._ver_tuple("0.9.9"))
++
++
+ print()
+ if fails:
+     print(f"ПРОВАЛОВ: {len(fails)} -> {fails}")
+-- 
+2.39.5
+

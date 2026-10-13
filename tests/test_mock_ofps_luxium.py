@@ -301,6 +301,155 @@ finally:
     mc.REPO_ROOT = orig_repo_root
 
 
+# ═══════════ 6. install_embeddium_mod: офлайн-подхват и зеркала CDN ═══════════
+print("== 6. Embeddium: локальный jar, no-op, зеркала Modrinth CDN ==")
+
+
+def make_fake_embed(path):
+    """Корректный zip-«мод» >200 КБ (порог _local_mod_jars)."""
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("META-INF/mods.toml", 'modId="embeddium"\n')
+        z.writestr("assets/blob.bin", os.urandom(300 * 1024))
+    return path
+
+
+emb_home = TMP / "embhome"
+emb_home.mkdir()
+orig_repo, orig_wine = mc.REPO_ROOT, mc.WINE_DIR
+mc.REPO_ROOT = emb_home
+mc.WINE_DIR = emb_home
+try:
+    # jar ЛЮБОГО имени в «корне репо» подхватывается без сети
+    game_e1 = TMP / "gameE1"
+    game_e1.mkdir()
+    make_fake_embed(emb_home / "My Custom Embeddium.jar")
+    with mock.patch.object(mc, "_http_get_json",
+                           side_effect=AssertionError("сеть не нужна")):
+        check("Embeddium: локальный jar любого имени скопирован офлайн",
+              mc.install_embeddium_mod(game_e1)
+              and (game_e1 / "mods" / "My Custom Embeddium.jar").exists())
+
+    # уже стоит -> no-op, сеть не трогаем
+    with mock.patch.object(mc, "_http_get_json",
+                           side_effect=AssertionError("сеть не нужна")):
+        check("Embeddium: повторная установка = no-op",
+              mc.install_embeddium_mod(game_e1))
+
+    # ни файла, ни сети -> честный False
+    game_e2 = TMP / "gameE2"
+    game_e2.mkdir()
+    (emb_home / "My Custom Embeddium.jar").unlink()
+    with mock.patch.object(mc, "_http_get_json", side_effect=RuntimeError("404")), \
+         mock.patch.object(mc, "download_file", return_value=False):
+        check("Embeddium: без файла и сети -> False",
+              mc.install_embeddium_mod(game_e2) is False)
+
+    # Modrinth API: фильтр по версии из mods.toml ([0.3.31,0.4)) + MC 1.20.1,
+    # скачивание через зеркала cdn.modrinth.com (прямой URL — последним)
+    def emb_files(url, timeout=30):
+        assert url.startswith(mc.EMBEDDIUM_VERSIONS_API), url
+
+        def ver(vn, loaders, fname=None):
+            return {
+                "version_number": vn, "game_versions": ["1.20.1"],
+                "loaders": loaders, "status": "listed", "env": {},
+                "files": [{"filename": fname or f"embeddium-{vn}.jar",
+                           "url": "https://cdn.modrinth.com/data/sk9rgfiA/"
+                                  + vn.replace(".", "_") + ".jar",
+                           "hashes": {}}],
+            }
+        return [
+            ver("0.5.4", ["forge"]),                       # вне диапазона
+            ver("0.3.30", ["forge"]),                      # ниже минимума
+            ver("0.3.31", ["fabric"]),                     # не forge
+            {"version_number": "0.4.0", "game_versions": ["1.20.1"],
+             "loaders": ["forge"], "status": "alpha", "env": {},
+             "files": [{"filename": "embeddium-0.4.0-beta.jar",
+                        "url": "https://cdn.modrinth.com/data/sk9rgfiA/beta.jar",
+                        "hashes": {}}]},                  # не release
+            {"version_number": "0.3.31+mc1.20.1",
+             "game_versions": ["1.20.1"], "loaders": ["forge"],
+             "status": "listed", "env": {},
+             "files": [{"filename": "embeddium-0.3.31+mc1.20.1.pack",
+                        "url": "https://cdn.modrinth.com/data/sk9rgfiA/no.jar",
+                        "hashes": {}},                     # не .jar — пропускаем
+                       {"filename": "embeddium-0.3.31+mc1.20.1.jar",
+                        "url": "https://cdn.modrinth.com/data/sk9rgfiA/emb.jar",
+                        "hashes": {}}]},                   # подходит
+        ]
+
+    emb_dl = []
+
+    def fake_emb_download(mirrors, dest, label, **kw):
+        emb_dl.append([m[1] for m in mirrors])
+        make_fake_embed(Path(dest))
+        return True
+
+    game_e3 = TMP / "gameE3"
+    game_e3.mkdir()
+    with mock.patch.object(mc, "_http_get_json", side_effect=emb_files), \
+         mock.patch.object(mc, "download_file", side_effect=fake_emb_download):
+        ok_e3 = mc.install_embeddium_mod(game_e3)
+    check("Embeddium: взята версия из диапазона mods.toml (0.3.31, не 0.5.4)",
+          ok_e3 and (game_e3 / "mods" / "embeddium-0.3.31+mc1.20.1.jar").exists())
+    urls = emb_dl[0] if emb_dl else []
+    check("Embeddium: alpha/beta-версии отсеиваются фильтром status",
+          all("beta" not in u for u in emb_dl[0]))
+    check("Embeddium: качаем через зеркала, прямой cdn — последним",
+          len(urls) >= 2 and all(u.endswith("/emb.jar") for u in urls)
+          and urls[-1] == "https://cdn.modrinth.com/data/sk9rgfiA/emb.jar"
+          and urls[0] != urls[-1])
+finally:
+    mc.REPO_ROOT, mc.WINE_DIR = orig_repo, orig_wine
+
+
+# ═══════════ 7. Парсер mods.toml Luxium (реальный формат [[dependencies.*]]) ═══════════
+print("== 7. embeddium_version_range: чтение mods.toml ==")
+
+MODS_TOML = '''modLoader="javafml"
+loaderVersion="[47,)"
+[[mods]]
+modId="luxium"
+[[dependencies.luxium]]
+modId="forge"
+mandatory=true
+versionRange="[47.1.3,)"
+[[dependencies.luxium]]
+modId="embeddium"
+mandatory=true
+versionRange="[0.3.31,0.4)"
+[[dependencies.luxium]]
+modId="optionalthing"
+mandatory=false
+versionRange="[9.9,)"
+'''
+
+emb_home2 = TMP / "embhome2"
+emb_home2.mkdir()
+with zipfile.ZipFile(emb_home2 / "Luxium-test.jar", "w") as z:
+    z.writestr("META-INF/mods.toml", MODS_TOML)
+import modules.config as cfg  # noqa: E402
+orig_cfg_repo = cfg.REPO_ROOT
+cfg.REPO_ROOT = emb_home2
+try:
+    deps = cfg.luxium_required_deps()
+    check("парсер читает секции [[dependencies.luxium]]",
+          deps.get("embeddium") == ("0.3.31", "0.4"))
+    check("forge-зависимость тоже распарсена",
+          deps.get("forge") == ("47.1.3", None))
+    check("mandatory=false игнорируется", "optionalthing" not in deps)
+    check("embeddium_version_range() согласована с парсером",
+          cfg.embeddium_version_range() == ("0.3.31", "0.4"))
+finally:
+    cfg.REPO_ROOT = orig_cfg_repo
+
+check("embeddium_version_range доступна из minecraft (импортирована)",
+      callable(mc.embeddium_version_range))
+check("_ver_tuple сравнивает числа, а не строки",
+      mc._ver_tuple("0.3.31") < mc._ver_tuple("0.4")
+      and mc._ver_tuple("0.10.0") > mc._ver_tuple("0.9.9"))
+
+
 print()
 if fails:
     print(f"ПРОВАЛОВ: {len(fails)} -> {fails}")

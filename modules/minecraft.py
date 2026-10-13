@@ -18,6 +18,8 @@ from modules.config import (
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
     OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
+    EMBEDDIUM_VERSIONS_API, EMBEDDIUM_MC_VERSION, embeddium_version_range,
+    modrinth_file_mirrors, _ver_tuple,
 )
 from modules import net
 from modules.download import download_file
@@ -1417,6 +1419,126 @@ def install_luxium_mod(game_dir):
     return False
 
 
+def _local_mod_jars(sub, bases=None, min_kb=200):
+    """Локальные .jar мода ЛЮБОГО имени: подстрока `sub` в имени файла.
+
+    Ищем в корне репозитория (git clone, рядом с wine.py) и кэше WINE_DIR.
+    Порог 200 КБ + проверка zip-магии отсекают HTML-заглушки и битые качалки.
+    """
+    found = []
+    for base in (bases or (REPO_ROOT, WINE_DIR)):
+        try:
+            if not base.is_dir():
+                continue
+            for p in sorted(base.glob("*.jar"),
+                            key=lambda p: p.stat().st_mtime, reverse=True):
+                low = p.name.lower()
+                if sub not in low or p.stat().st_size < min_kb * 1024 \
+                        or not zipfile.is_zipfile(p):
+                    continue
+                if not any(p.name == q.name for q in found):
+                    found.append(p)
+        except Exception as e:
+            debug.dbg_exc(e, "local_mod_jars")
+    return found
+
+
+def install_embeddium_mod(game_dir):
+    """Embeddium (обязательная зависимость Luxium, mods.toml mandatory=true) -> mods/.
+
+    Без него Luxium крашит игру на старте, а Modrinth CDN (cdn.modrinth.com)
+    в РФ может блокироваться — поэтому порядок источников такой:
+      1) уже стоит в mods/;
+      2) локальный jar ЛЮБОГО имени (embeddium-0.3.31+mc1.20.1.jar,
+         Embeddium.jar, ...) в корне репо рядом с wine.py или в кэше WINE_DIR
+         — офлайн, без сети;
+      3) Modrinth files API: версия фильтруется по versionRange из mods.toml
+         Luxium (embeddium_version_range()) + game_versions 1.20.1 + sha1;
+         скачивание файла идёт через зеркала MRCDN_PROXIES, прямой URL — последним.
+    При неудаче — честный False + подсказка, куда положить jar.
+    """
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    # уже установлен?
+    for f in mods_dir.glob("*.jar"):
+        if "embeddium" in f.name.lower():
+            ok(f"Embeddium уже установлен: {f.name}")
+            return True
+
+    # 1. Локальный jar любого имени — полный офлайн (главный путь для РФ)
+    for cand in _local_mod_jars("embeddium"):
+        shutil.copy2(cand, mods_dir / cand.name)
+        ok(f"Embeddium из локального файла: {cand.name}")
+        return True
+
+    # 2. Modrinth API (сам api.modrinth.com обычно доступен; качаем через зеркала)
+    lo, hi = embeddium_version_range()
+    versions = []
+    try:
+        versions = _http_get_json(EMBEDDIUM_VERSIONS_API + "?limit=100",
+                                  timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "embeddium/modrinth_api")
+    candidates = []
+    for v_ in versions if isinstance(versions, list) else []:
+        # status: "release" | "beta" | "alpha"; listed = обычные релизы (проверено
+        # живым API: у embeddium 0.3.31+mc1.20.1 status="listed")
+        if v_.get("status") not in (None, "release", "listed"):
+            continue
+        gvs = v_.get("game_versions") or []
+        if EMBEDDIUM_MC_VERSION not in gvs:
+            continue
+        sides = v_.get("loaders") or []
+        if "forge" not in sides:
+            continue
+        env = v_.get("env") or {}
+        if env.get("client") == "unsupported":
+            continue
+        ver = v_.get("version_number", "")
+        vt = _ver_tuple(ver)
+        if vt < _ver_tuple(lo):
+            continue
+        if hi and vt >= _ver_tuple(hi):
+            continue
+        # берём client-файл (.jar), не .mrpack
+        f = next((x for x in (v_.get("files") or [])
+                  if (x.get("filename") or "").endswith(".jar")
+                  and not x.get("filename", "").endswith("-slim.jar")), None)
+        if f is None:
+            continue
+        candidates.append((v_, f))
+    for v_, fv in candidates:   # API отдаёт свежие первыми
+        url = fv.get("url")
+        filename = fv.get("filename", "embeddium.jar")
+        sha1 = (fv.get("hashes") or {}).get("sha1", "")
+        dest = WINE_DIR / filename
+        mirrors = modrinth_file_mirrors(url)
+        if not mirrors:
+            continue
+        if dest.exists() and sha1 and not verify_sha1(dest, sha1)[0]:
+            _autofix_remove(dest)
+        if not (dest.exists() or download_file(mirrors, dest,
+                                               f"Embeddium ({filename})",
+                                               min_size_mb=0)):
+            continue
+        if not zipfile.is_zipfile(dest):
+            _autofix_remove(dest)
+            continue
+        if sha1 and not verify_sha1(dest, sha1)[0]:
+            _autofix_remove(dest)
+            continue
+        shutil.copy2(dest, mods_dir / filename)
+        ok(f"Embeddium установлен в mods/: {filename}")
+        return True
+
+    warn("Embeddium скачать не удалось (зависимость Luxium обязательна!) — "
+         f"положи embeddium*.jar (любого имени) в {REPO_ROOT} рядом с wine.py "
+         f"или в {WINE_DIR} и повтори `ofps`. Файл: "
+         "https://modrinth.com/mod/embeddium/version/"
+         f"{lo}+mc{EMBEDDIUM_MC_VERSION}")
+    return False
+
+
 # Pin: Modrinth version id релиза Optimized fps для Forge 1.20.1 (v2.4.10) —
 # ровно та сборка, с которой протестирован Luxium 2.8.0. Свежие релизы мода
 # переехали на NeoForge (MC 26.x), где Luxium не работает, поэтому сначала
@@ -1651,6 +1773,9 @@ def setup_optimized_fps():
     if not version_id:
         return False
     install_luxium_mod(game_dir)
+    # Embeddium — mandatory-зависимость Luxium (mods.toml): без неё игра не
+    # стартует. Качаем через зеркала Modrinth CDN либо берём локальный jar.
+    install_embeddium_mod(game_dir)
     info("Доводим установку версии до конца (vanilla jar + профиль)...")
     finish_version_install(game_dir, mc_version, version_id)
     ok(f"Готово! Версия {version_id} появится в лаунчере")

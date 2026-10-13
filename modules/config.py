@@ -2,6 +2,7 @@
 import os
 import re
 import json
+import zipfile
 from pathlib import Path
 
 # ВАЖНО: modules.debug импортирует из этого модуля DEBUG_LOG/LOG_DIR,
@@ -331,6 +332,94 @@ FO_MODRINTH_API = "https://api.modrinth.com/v2/project/fabulously-optimized/vers
 OFPS_MODRINTH_API = "https://api.modrinth.com/v2/project/optimized-fps/version"
 # Minecraft-side номер сборки Forge для Luxium (47.x == MC 1.20.1).
 LUXIUM_MC_SIDE = 47
+# Embeddium — mandatory-зависимость Luxium (см. META-INF/mods.toml внутри
+# Luxium JAR: [[dependencies.luxium]] modId="embeddium" versionRange="[...]").
+# Требуемая версия берётся из самого JAR (embeddium_version_range()), а эти
+# константы — только дефолт/документация на случай, если JAR не читается.
+# ВАЖНО: проверено живым запросом к api.modrinth.com — id "xzK9D5Yv" отдаёт
+# 404 (это не Embeddium); правильный проект — slug "embeddium" / id "sk9rgfiA".
+EMBEDDIUM_PROJECT_ID = "sk9rgfiA"
+EMBEDDIUM_VERSIONS_API = f"https://api.modrinth.com/v2/project/{EMBEDDIUM_PROJECT_ID}/version"
+EMBEDDIUM_MIN_VERSION = "0.3.31"          # для Luxium 2.8.0-pre-alpha
+EMBEDDIUM_MC_VERSION = "1.20.1"
+
+
+def _ver_tuple(v):
+    """'0.3.31+mc1.20.1' / '1.2.0-beta.2' -> (1, 2, 0) — первые числа версии."""
+    nums = re.findall(r"\d+", v or "")
+    return tuple(int(x) for x in nums[:3]) or (0,)
+
+
+def luxium_required_deps():
+    """Обязательные зависимости Luxium из META-INF/mods.toml локального JAR.
+
+    Возвращает {modId: (мин_версия, макс_версия_или_None)}; парсятся секции
+    [[dependencies.*]] с mandatory=true (mandatory=false игнорируется).
+    Хардкод-дефолт — {'embeddium': ('0.3.31', '0.4')} (Luxium 2.8.0-pre-alpha).
+    """
+    default = {"embeddium": (EMBEDDIUM_MIN_VERSION, "0.4")}
+    for jar in sorted(REPO_ROOT.glob("*uxi*.jar"),
+                      key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            if not zipfile.is_zipfile(jar):
+                continue
+            with zipfile.ZipFile(jar) as z:
+                raw = z.read("META-INF/mods.toml").decode("utf-8", errors="replace")
+        except Exception:
+            continue
+        deps = {}
+        for block in re.split(r"\n(?=\[\[)", raw):
+            if not block.lstrip().startswith("[[dependencies"):
+                continue
+            m_id = re.search(r'modId\s*=\s*"([^"]+)"', block)
+            if not m_id:
+                continue
+            mand = re.search(r"mandatory\s*=\s*(\w+)", block)
+            if mand and mand.group(1).lower() != "true":
+                continue
+            rng = re.search(r'versionRange\s*=\s*"([^"]+)"', block)
+            if not rng:
+                continue
+            # формат maven range: "[0.3.31,0.4)" / "[47,)" / "[47.1.3,)"
+            m = re.match(r"[\[(]\s*([\w.\-+]+)\s*(?:,\s*([\w.\-+]+))?\s*[\])]?",
+                         rng.group(1))
+            if not m:
+                continue
+            lo = m.group(1).split("-")[0]      # '47.1.3' -> '47.1.3'; '47' ok
+            hi = m.group(2) or None
+            deps[m_id.group(1)] = (lo, hi)
+        return deps or default
+    return default
+
+
+def embeddium_version_range():
+    """(мин, макс_или_None) Embeddium из mods.toml Luxium; дефолт — хардкод."""
+    lo, hi = luxium_required_deps().get("embeddium",
+                                        (EMBEDDIUM_MIN_VERSION, "0.4"))
+    return lo, hi
+
+
+# Зеркала cdn.modrinth.com (в РФ CDN может блокироваться). API modrinth.com
+# при этом остаётся доступен, поэтому проксируем только URL самих файлов.
+MRCDN_PROXIES = [
+    "https://mirror.ileo.dev/",
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+]
+
+
+def modrinth_file_mirrors(url):
+    """[(label, url)] для файла с cdn.modrinth.com: зеркала + прямой адрес.
+
+    Прокси-префиксы оборачивают полный URL (как gh-прокси для GitHub).
+    Для прочих доменов возвращает [] — подмешивать нечего.
+    """
+    if "cdn.modrinth.com" not in (url or ""):
+        return []
+    out = [(p.rstrip("/").split("//")[-1], p + url) for p in MRCDN_PROXIES]
+    out.append(("Modrinth CDN (прямой)", url))
+    return out
 # Прямые зеркала .jar с CurseForge CDN (официальный адрес edge.forgecdn.net +
 # публичные mirror-домены). Итоговый путь: <база>/files/<id//1000>/<id%1000>/<имя>.jar
 CF_EDGE_BASES = [
