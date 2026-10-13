@@ -32,10 +32,11 @@ bash install.sh
 - ⛏ Minecraft: Prism, Legacy Launcher, Fabulously Optimized, Optimized fps
   (`ofps`: Forge 1.20.1 без Oculus, шейдер-мод Luxium — берётся из файла
   `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно;
-  обязательная зависимость Embeddium подхватывается с любого `*embeddium*.jar`
-  в корне репо/кэше — это надёжный офлайн-путь; рабочих публичных зеркал
-  cdn.modrinth.com не существует, поэтому при блокировке CDN кладите jar
-  локально), OptiFine, Fabric
+  обязательная зависимость Embeddium (`embeddium-0.3.31+mc1.20.1.jar`) тоже
+  закоммичена в корень репо и сверяется по SHA-1 — полный офлайн даже при
+  блокировке cdn.modrinth.com; подхватывается любой `*embeddium*.jar` в корне
+  репо/кэше; рабочих публичных зеркал cdn.modrinth.com не существует),
+  OptiFine, Fabric
 - ☕ Портативная JDK 17 (Temurin) для OptiFine installer
 - 🎯 GameMode, MangoHud, gamescope (опционально, через `config.py`)
 - 📜 История запусков, логи на каждую игру, `debugreport`
