@@ -33,8 +33,9 @@ bash install.sh
   (`ofps`: Forge 1.20.1 без Oculus, шейдер-мод Luxium — берётся из файла
   `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно;
   обязательная зависимость Embeddium подхватывается с любого `*embeddium*.jar`
-  в корне репо/кэше, а при скачивании с Modrinth используются зеркала CDN),
-  OptiFine, Fabric
+  в корне репо/кэше — это надёжный офлайн-путь; рабочих публичных зеркал
+  cdn.modrinth.com не существует, поэтому при блокировке CDN кладите jar
+  локально), OptiFine, Fabric
 - ☕ Портативная JDK 17 (Temurin) для OptiFine installer
 - 🎯 GameMode, MangoHud, gamescope (опционально, через `config.py`)
 - 📜 История запусков, логи на каждую игру, `debugreport`

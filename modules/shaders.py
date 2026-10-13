@@ -53,14 +53,21 @@ OFFLINE_SHADERS = [
     },
     {
         "name": "Sildur's Vibrant Shaders",
+        # Основным — Lite: целевое железо (i5-9400F + GTX 1660) тянет его с
+        # запасом; Extreme на 1660 даёт ~15-25 FPS и не является разумным
+        # дефолтом. Качество крутится в настройках пака (Lite→Extreme).
         "desc": "яркий классический пак, легко крутить качество (Lite→Extreme)",
         "url": "https://cdn.modrinth.com/data/z8EjLYqN/versions/"
-               "J4RlzpKF/Sildur%27s%20Vibrant%20Shaders%20v2.02%20Extreme.zip",
-        "alt_urls": [],
+               "cianYi38/Sildur%27s%20Vibrant%20Shaders%20v2.02%20Lite.zip",
+        "alt_urls": ["https://cdn.modrinth.com/data/z8EjLYqN/versions/"
+                     "EisvxIzu/Sildur%27s%20Vibrant%20Shaders%20v2.02%20Medium.zip",
+                     "https://cdn.modrinth.com/data/z8EjLYqN/versions/"
+                     "J4RlzpKF/Sildur%27s%20Vibrant%20Shaders%20v2.02%20Extreme.zip"],
     },
     {
         "name": "Chocapic13 V9",
-        "desc": "классика, хорошо идёт на слабых ПК",
+        "desc": "классика, хорошо идёт на слабых ПК "
+                "(рекомендован для GTX 1660 / средних ПК)",
         "url": "https://cdn.modrinth.com/data/xM96NJmk/versions/"
                "hOdwb79n/YoFPS%2BHigh%2B%28Chocapic13%2BEdit%29.zip",
         "alt_urls": [],

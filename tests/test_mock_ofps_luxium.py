@@ -345,7 +345,7 @@ try:
               mc.install_embeddium_mod(game_e2) is False)
 
     # Modrinth API: фильтр по версии из mods.toml ([0.3.31,0.4)) + MC 1.20.1,
-    # скачивание через зеркала cdn.modrinth.com (прямой URL — последним)
+    # скачивание по прямому URL cdn.modrinth.com (рабочих зеркал не существует)
     def emb_files(url, timeout=30):
         assert url.startswith(mc.EMBEDDIUM_VERSIONS_API), url
 
@@ -395,10 +395,8 @@ try:
     urls = emb_dl[0] if emb_dl else []
     check("Embeddium: alpha/beta-версии отсеиваются фильтром status",
           all("beta" not in u for u in emb_dl[0]))
-    check("Embeddium: качаем через зеркала, прямой cdn — последним",
-          len(urls) >= 2 and all(u.endswith("/emb.jar") for u in urls)
-          and urls[-1] == "https://cdn.modrinth.com/data/sk9rgfiA/emb.jar"
-          and urls[0] != urls[-1])
+    check("Embeddium: качаем по прямому cdn-URL (рабочих зеркал нет, см. MRCDN_PROXIES)",
+          len(urls) == 1 and urls[0] == "https://cdn.modrinth.com/data/sk9rgfiA/emb.jar")
 finally:
     mc.REPO_ROOT, mc.WINE_DIR = orig_repo, orig_wine
 
