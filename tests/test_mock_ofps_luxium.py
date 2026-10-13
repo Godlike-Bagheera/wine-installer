@@ -27,6 +27,7 @@ os.environ["WI_FAKE_HOME"] = "1"
 os.environ.pop("WI_CF_API_KEY", None)
 
 from modules import minecraft as mc  # noqa: E402
+from modules.hash_utils import verify_sha1  # noqa: E402
 
 
 fails = []
@@ -322,8 +323,13 @@ try:
     # jar ЛЮБОГО имени в «корне репо» подхватывается без сети
     game_e1 = TMP / "gameE1"
     game_e1.mkdir()
-    make_fake_embed(emb_home / "My Custom Embeddium.jar")
-    with mock.patch.object(mc, "_http_get_json",
+    fake_emb = emb_home / "My Custom Embeddium.jar"
+    make_fake_embed(fake_emb)
+    # pin-валидация распространяется только на закоммиченный в репо файл;
+    # для мока считаем этот jar ожидаемым (сверку с реальным пином проверяем ниже)
+    with mock.patch.object(mc, "EMBEDDIUM_SHA1_PIN",
+                           verify_sha1(fake_emb, mc.EMBEDDIUM_SHA1_PIN)[1]), \
+         mock.patch.object(mc, "_http_get_json",
                            side_effect=AssertionError("сеть не нужна")):
         check("Embeddium: локальный jar любого имени скопирован офлайн",
               mc.install_embeddium_mod(game_e1)
@@ -400,6 +406,40 @@ try:
 finally:
     mc.REPO_ROOT, mc.WINE_DIR = orig_repo, orig_wine
 
+
+    # SHA-pin: битая/подменённая копия из КОРНЯ РЕПО отвергается офлайн,
+    # сеть не трогается вовсе -> честный False с подсказкой
+    game_e5 = TMP / "gameE5"
+    game_e5.mkdir()
+    make_fake_embed(emb_home / "embeddium-tampered.jar")   # sha1 != PIN
+    with mock.patch.object(mc, "_http_get_json",
+                           side_effect=AssertionError("сеть не нужна")), \
+         mock.patch.object(mc, "download_file", return_value=False):
+        check("Embeddium: jar из repo_root с неверным SHA-1 отвергнут (False)",
+              mc.install_embeddium_mod(game_e5) is False
+              and not (game_e5 / "mods" / "embeddium-tampered.jar").exists())
+
+    # jar из КЭША (WINE_DIR, не REPO_ROOT) принимается без сверки pin —
+    # это осознанный выбор пользователя
+    game_e6 = TMP / "gameE6"
+    game_e6.mkdir()
+    cache_jar = emb_home / "embeddium-from-cache.jar"
+    make_fake_embed(cache_jar)
+    cache_dir = TMP / "embcache"
+    cache_dir.mkdir()
+    shutil.copy2(cache_jar, cache_dir / cache_jar.name)
+    empty_repo = TMP / "emproot"
+    empty_repo.mkdir()
+    mc.REPO_ROOT = empty_repo             # REPO_ROOT пуст -> jar только в кэше
+    mc.WINE_DIR = cache_dir
+    with mock.patch.object(mc, "_http_get_json",
+                           side_effect=AssertionError("сеть не нужна")):
+        check("Embeddium: jar из кэша принимается без сверки pin",
+              mc.install_embeddium_mod(game_e6)
+              and (game_e6 / "mods" / "embeddium-from-cache.jar").exists())
+    mc.REPO_ROOT = emb_home
+    cache_jar.unlink()
+    (emb_home / "embeddium-tampered.jar").unlink()
 
 # ═══════════ 7. Парсер mods.toml Luxium (реальный формат [[dependencies.*]]) ═══════════
 print("== 7. embeddium_version_range: чтение mods.toml ==")

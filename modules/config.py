@@ -342,6 +342,11 @@ EMBEDDIUM_PROJECT_ID = "sk9rgfiA"
 EMBEDDIUM_VERSIONS_API = f"https://api.modrinth.com/v2/project/{EMBEDDIUM_PROJECT_ID}/version"
 EMBEDDIUM_MIN_VERSION = "0.3.31"          # для Luxium 2.8.0-pre-alpha
 EMBEDDIUM_MC_VERSION = "1.20.1"
+# Ожидаемый SHA-1 embeddium-0.3.31+mc1.20.1.jar (проверено живым запросом к
+# api.modrinth.com, version id UTbfe5d1). Используется как offline-pin: если
+# сеть/CDN недоступны, локальный embeddium-jar валидируется по этому хешу —
+# и его можно безопасно закоммитить в репозиторий рядом с Luxium JAR.
+EMBEDDIUM_SHA1_PIN = "bb2fa8f3e493af16af9160d049f96c614a1faf2f"
 
 
 def _ver_tuple(v):
