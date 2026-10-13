@@ -1,0 +1,2108 @@
+"""Prism, Legacy, Fabulously Optimized, Optimized fps (Forge+Luxium), OptiFine, Fabric."""
+import os
+import re
+import json
+import shutil
+import zipfile
+import subprocess
+import urllib.request
+import urllib.error
+from pathlib import Path
+from modules import debug
+from modules.colors import ok, info, warn, err, hint, CYAN, YELLOW, MAGENTA, BOLD, RESET
+from modules.config import (
+    WINE_DIR, PRISM_DIR, PRISM_URL, WINE_PREFIX,
+    FO_GITHUB_API, OPTIFINE_PAGE, FABRIC_META, FABRIC_MAVEN,
+    MOJANG_VERSION_MANIFEST, make_github_mirrors,
+    LEGACY_JAR_MIRRORS, LEGACY_JAR_MIN_SIZE,
+    SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
+    FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
+    OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
+    EMBEDDIUM_VERSIONS_API, EMBEDDIUM_MC_VERSION, embeddium_version_range,
+    modrinth_file_mirrors, _ver_tuple,
+)
+from modules import net
+from modules.download import download_file
+from modules.hash_utils import verify_sha512, verify_sha1, copy_to_clipboard
+from modules.java import find_java, install_portable_java, cmd_install_java
+from modules.prefix import choose_minecraft_dir
+
+
+# Единый SSL-контекст проекта — в modules/net.py (раньше копировался 6 раз).
+
+
+def _http_get(url, timeout=30, headers=None):
+    """GET с фолбеком строгой проверки сертификатов (см. net.ssl_ctx)."""
+    from modules.download import open_checked
+    req = urllib.request.Request(url, headers=headers or {})
+    return open_checked(req, timeout)
+
+
+def _http_get_json(url, timeout=30):
+    """GET url -> распарсенный JSON (SSL-контекст как в остальном проекте)."""
+    with _http_get(url, timeout=timeout,
+                   headers={"User-Agent": "wine-installer/2.5"}) as r:
+        return json.loads(r.read().decode("utf-8", errors="replace"))
+
+
+def _github_get_json(url, timeout=30):
+    """JSON c api.github.com + кэш по ETag (лимит API 60 запросов/час без токена).
+
+    Школа: несколько установок подряд могли упереться в лимит и получить
+    403 — теперь свежие ответы переиспользуются из кэша WINE_DIR.
+    """
+    from modules.config import CACHE_FILE
+    cache_path = Path(str(CACHE_FILE) + ".github.json")
+    cache = {}
+    try:
+        if cache_path.exists():
+            cache = json.loads(cache_path.read_text(encoding="utf-8"))
+    except Exception:
+        cache = {}
+    entry = cache.get(url, {})
+    headers = {"User-Agent": "wine-installer/2.5", "Accept": "application/vnd.github+json"}
+    if entry.get("etag"):
+        headers["If-None-Match"] = entry["etag"]
+    try:
+        with _http_get(url, timeout=timeout, headers=headers) as r:
+            data = json.loads(r.read().decode("utf-8", errors="replace"))
+        etag = r.headers.get("ETag", "")
+        if etag:
+            cache[url] = {"etag": etag, "data": data}
+            try:
+                cache_path.parent.mkdir(parents=True, exist_ok=True)
+                cache_path.write_text(json.dumps(cache), encoding="utf-8")
+            except Exception as e:
+                debug.dbg_exc(e, "minecraft")
+        return data
+    except urllib.error.HTTPError as e:
+        if e.code == 304 and "data" in entry:      # не изменилось — отдаём кэш
+            debug.dbg(f"github cache 304: {url}")
+            return entry["data"]
+        if e.code == 403 and "data" in entry:      # лимит API — спасаемся кэшем
+            warn("GitHub API лимит исчерпан — использую кэшированный список релизов")
+            return entry["data"]
+        raise
+    except Exception:
+        if "data" in entry:                        # сеть лежит — берём кэш
+            warn("GitHub API недоступен — использую кэш")
+            return entry["data"]
+        raise
+
+
+def _sha1(path):
+    ok_hash, actual = verify_sha1(path, "")
+    return actual or ""
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  АВТОФИКС — единая точка восстановления после сбоев
+#  (битый кэш, обрыв сети, полураспакованные файлы).
+# ═══════════════════════════════════════════════════════════════════
+
+def _autofix_remove(path):
+    """Удаляет файл/папку; при PermissionError ретраит и предлагает sudo."""
+    p = Path(path)
+    if not p.exists():
+        return True
+    for _ in range(3):
+        try:
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+            debug.dbg(f"autofix: удалено {p}")
+            return True
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            info(f"Нет прав на удаление {p} — пытаемся через sudo…")
+            try:
+                subprocess.run(["sudo", "-n", "rm", "-rf", str(p)], check=False, timeout=60)
+                if not p.exists():
+                    ok("Удалено через sudo")
+                    return True
+            except Exception as e:
+                debug.dbg_exc(e, "autofix/sudo rm")
+            err(f"Не удалить {p}")
+            hint(f"Удали вручную:  rm -rf '{p}'")
+            return False
+        except Exception as e:
+            debug.dbg_exc(e, f"autofix/remove {p}")
+    return not p.exists()
+
+
+def _autofix_clean_file(path, min_bytes=0):
+    """Если файл битый/нулевой/недокачанный — удаляем (чтобы скачался заново)."""
+    p = Path(path)
+    try:
+        if p.exists() and p.stat().st_size < max(min_bytes, 1):
+            warn(f"Битый/пустой файл в кэше: {p.name} — автофикс: удаляю и скачаю заново")
+            _autofix_remove(p)
+            return True
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/clean_file")
+    return False
+
+
+def _autofix_is_html_jar(path):
+    """JAR, который на деле HTML-заглушка (частый случай у optifine.net/GitHub-прокси)."""
+    p = Path(path)
+    try:
+        if not p.exists():
+            return False
+        with open(p, "rb") as f:
+            head = f.read(16)
+        return head.startswith(b"<") or head.startswith(b"<!D") or head.startswith(b"\xef\xbb\xbf<")
+    except Exception:
+        return False
+
+
+def _ask_retry(label):
+    """Вежливый вопрос «повторить?» — Enter/y/д = да. Возвращает bool."""
+    try:
+        ans = input(f"{YELLOW}Автофикс: повторить «{label}»? [Y/n]: {RESET}").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return False
+    return ans in ("", "y", "yes", "д", "да")
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  JAVA TRUSTSTORE — русские CA (Минцифры) не в cacerts OpenJDK
+# ═══════════════════════════════════════════════════════════════════
+
+def _find_system_truststore():
+    """Ищет системный Java-truststore с русскими CA."""
+    for path_str in SYSTEM_TRUSTSTORE_PATHS:
+        p = Path(path_str)
+        try:
+            if p.exists() and p.stat().st_size > 10_000:
+                return str(p)
+        except Exception:
+            continue
+    return None
+
+
+def _java_env_with_truststore():
+    """Копирует env и добавляет JAVA_TOOL_OPTIONS с системным truststore.
+
+    JAVA_TOOL_OPTIONS подхватывается ВСЕМИ JVM, включая второй процесс,
+    который Legacy Launcher запускает сам через BootstrapRestarter.
+    Просто добавить -D... в командную строку недостаточно — внутренний
+    процесс его не унаследует.
+
+    Также задаём trustStorePassword: системный cacerts, который
+    генерирует update-ca-trust, защищён паролем 'changeit'.
+    """
+    env = os.environ.copy()
+    truststore = _find_system_truststore()
+    if truststore:
+        opts = [
+            f"-Djavax.net.ssl.trustStore={truststore}",
+            f"-Djavax.net.ssl.trustStorePassword={SYSTEM_TRUSTSTORE_PASSWORD}",
+            "-Djavax.net.ssl.trustStoreType=JKS",
+        ]
+        existing = env.get("JAVA_TOOL_OPTIONS", "").strip()
+        new_opts = " ".join(opts)
+        if "javax.net.ssl.trustStore" not in existing:
+            env["JAVA_TOOL_OPTIONS"] = (existing + " " + new_opts).strip()
+        debug.dbg(f"JAVA_TOOL_OPTIONS={env['JAVA_TOOL_OPTIONS']}")
+    else:
+        warn("Системный Java-truststore не найден — SSL может падать")
+        hint("Проверь /etc/pki/ca-trust/extracted/java/cacerts")
+        hint("Если файла нет: sudo update-ca-trust")
+    return env
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  PRISM LAUNCHER
+# ═══════════════════════════════════════════════════════════════════
+
+def _is_executable_candidate(name):
+    """Имена исполняемых файлов portable-сборки Prism (без расширения)."""
+    return name in ("PrismLauncher", "AppRun") or \
+        re.fullmatch(r"PrismLauncher(\.linux)?(-x86_64)?", name) is not None
+
+
+def _find_prism_exe():
+    """Ищет НАСТОЯЩИЙ бинарник лаунчера среди файлов (не папок!).
+
+    Раньше условие `f.startswith("PrismLauncher")` матчило и директории
+    вида `PrismLauncherIcons/` — chmod применялся к папке, а пользователю
+    показывался путь до неё вместо исполняемого файла, и «открыть»
+    такой «лаунчер» было невозможно. Теперь берём только файлы и только
+    точные имена бинарников; если файлов-кандидатов несколько — самый
+    крупный ELF (реальный бинарник больше любых заглушек/скриптов).
+    """
+    candidates = []
+    for root, dirs, files in os.walk(PRISM_DIR):
+        for f in files:
+            p = Path(root) / f
+            if not _is_executable_candidate(f):
+                continue
+            try:
+                if not p.is_file():
+                    continue
+                size = p.stat().st_size
+            except OSError:
+                continue
+            candidates.append((size, p))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda t: t[0], reverse=True)
+    return candidates[0][1]
+
+
+def setup_prism():
+    info(f"{BOLD}Установка Prism Launcher{RESET}")
+    archive = WINE_DIR / "prism.tar.gz"
+    # Зеркала: раньше качали ТОЛЬКО напрямую с github.com — в медленных/
+    # блокирующих сетях Prism не скачивался вообще. Добавлены прокси-зеркала
+    # (ghfast.top / ghproxy.net / ...), как для всех остальных загрузок.
+    mirrors = [("GitHub (прямой)", PRISM_URL)] + make_github_mirrors(PRISM_URL)
+    if not download_file(mirrors, archive, "Prism Launcher", min_size_mb=3):
+        err("Не удалось скачать Prism")
+        return False
+    PRISM_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        net.safe_extract_tar(archive, PRISM_DIR)
+    except Exception as e:
+        debug.dbg_exc(e, "setup_prism/extract")
+        err(f"Распаковка: {e}")
+        return False
+    exe = _find_prism_exe()
+    if exe:
+        try:
+            exe.chmod(0o755)  # на случай архива без флага +x у бинарника
+        except OSError as e:
+            debug.dbg_exc(e, "setup_prism/chmod")
+        ok(f"Prism: {exe}")
+        hint(f"Запусти: {exe}")
+        return True
+    err("PrismLauncher не найден")
+    return False
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  LEGACY LAUNCHER
+# ═══════════════════════════════════════════════════════════════════
+
+def _find_legacy_installed():
+    candidates = [
+        WINE_PREFIX / "drive_c" / "users" / "stud" / "AppData" / "Local" / "Programs",
+        WINE_PREFIX / "drive_c" / "users" / "stud" / "AppData" / "Roaming",
+        WINE_PREFIX / "drive_c" / "Program Files",
+        WINE_PREFIX / "drive_c" / "Program Files (x86)",
+    ]
+    for base in candidates:
+        if not base.exists():
+            continue
+        try:
+            for root, dirs, files in os.walk(base):
+                for f in files:
+                    if f.lower() == "legacylauncher.exe":
+                        return Path(root) / f
+        except Exception as e:
+            debug.dbg_exc(e, "minecraft")
+    return None
+
+
+def _find_local_legacy_jar():
+    """Ищет уже скачанный .jar в стандартных местах."""
+    candidates = [
+        WINE_DIR / "legacy-portable" / "LegacyLauncher.jar",
+        WINE_DIR / "LegacyLauncher.jar",
+        WINE_DIR / "legacy-portable" / "bootstrap.jar",
+        WINE_DIR / "bootstrap.jar",
+    ]
+    for p in candidates:
+        if p.exists() and p.stat().st_size > LEGACY_JAR_MIN_SIZE:
+            return p
+    return None
+
+
+def setup_legacy_portable():
+    """Скачивает Legacy Launcher Portable .jar (если нужно) и запускает через Java.
+
+    .exe-установщик Legacy Launcher падает в Wine 11 WOW64 с page fault
+    (баг Wine, не наш). Portable .jar работает на чистой Java.
+
+    ВАЖНО: на Red OS / RHEL русские CA (Минцифры) лежат в системном
+    truststore, но не в cacerts OpenJDK. Передаём JAVA_TOOL_OPTIONS,
+    чтобы внутренний JVM-процесс LL тоже доверял этим сертификатам.
+    """
+    info(f"{BOLD}Legacy Launcher Portable (.jar){RESET}")
+
+    jar_dir = WINE_DIR / "legacy-portable"
+    jar_dir.mkdir(parents=True, exist_ok=True)
+    jar_path = jar_dir / "LegacyLauncher.jar"
+
+    # 1. Уже скачан?
+    existing = _find_local_legacy_jar()
+    if existing:
+        jar_path = existing
+        ok(f"Portable .jar уже есть: {jar_path}")
+    else:
+        # 2. Скачиваем
+        info("Скачиваю Legacy Launcher Portable...")
+        if download_file(
+            LEGACY_JAR_MIRRORS, jar_path,
+            "Legacy Launcher Portable",
+            min_size_mb=1, silent=False,
+        ):
+            ok(f"Скачано: {jar_path}")
+        else:
+            # 3. Фоллбэк — ручной путь
+            err("Не удалось скачать Portable .jar автоматически")
+            hint("Скачай вручную: https://dl.legacylauncher.ru/legacy/installer")
+            hint(f"И положи в: {jar_dir}  (имя: LegacyLauncher.jar)")
+            print()
+            try:
+                manual = input(f"{YELLOW}Путь к .jar (Enter — отмена): {RESET}").strip()
+            except (KeyboardInterrupt, EOFError):
+                print()
+                return False
+            if not manual:
+                return False
+            jar_path = Path(manual).expanduser()
+            if not jar_path.exists():
+                err(f"Файл не найден: {jar_path}")
+                return False
+            if jar_path.suffix.lower() != ".jar":
+                warn(f"Это не .jar файл: {jar_path.suffix}")
+                return False
+
+    # 4. Java
+    java_bin, java_home, java_status = find_java()
+    if not java_bin:
+        err("Java не найдена. Portable .jar требует Java.")
+        hint("Установи: install-java")
+        return False
+    if java_home:
+        ok(f"Java: {java_home}")
+    else:
+        warn(f"Java: {java_status}")
+
+    # 5. Окружение с системным truststore
+    env = _java_env_with_truststore()
+    truststore = _find_system_truststore()
+    if truststore:
+        ok(f"SSL truststore: {truststore}")
+    print()
+
+    # 6. Запуск (несколько попыток — bootstrap-джары иногда падают с кодом 1
+    #    при сетевом сбое на первой загрузке)
+    MAX_LAUNCH_ATTEMPTS = 2
+    rc = None
+    for attempt in range(1, MAX_LAUNCH_ATTEMPTS + 1):
+        info(f"Запускаю Legacy Launcher Portable... (попытка {attempt})")
+        hint("Закрой окно лаунчера КРЕСТИКОМ когда закончишь")
+        print()
+        try:
+            r = subprocess.run(
+                [java_bin, "-jar", str(jar_path)],
+                env=env, check=False,
+            )
+            rc = r.returncode
+        except FileNotFoundError:
+            debug.dbg(f"java_bin не найден: {java_bin}", "ERR")
+            err(f"Путь к Java больше не существует: {java_bin}")
+            hint("Проверь install-java или удали ~/java и поставь заново")
+            return False
+        except Exception as e:
+            debug.dbg_exc(e, "setup_legacy_portable/run")
+            err(f"Не запустить: {e}")
+            return False
+
+        if rc == 0:
+            ok("Legacy Launcher завершён")
+            return True
+
+        warn(f"Java завершилась с кодом {rc}")
+        if attempt < MAX_LAUNCH_ATTEMPTS:
+            try:
+                again = input(f"{YELLOW}Попробовать ещё раз? [Y/n]: {RESET}").strip().lower()
+            except (KeyboardInterrupt, EOFError):
+                print()
+                break
+            if again not in ("", "y", "yes", "д", "да"):
+                break
+
+    print()
+    info("Если в логе выше 'PKIX path building failed':")
+    hint("Сертификаты Минцифры не попали в Java-truststore.")
+    hint("Проверь: ls -la /etc/pki/ca-trust/extracted/java/cacerts")
+    hint("Если файла нет: sudo update-ca-trust")
+    hint("Если файл есть, но пустой: поставь CA Минцифры (см. README)")
+    hint("Альтернатива: используй Prism Launcher (команда `prism`)")
+    print()
+    return False
+
+
+def setup_legacy():
+    """Legacy Launcher.
+
+    .exe-установщик на Wine 11 стабильно падает с page fault в WOW64
+    (баг Wine, не наш). Если .exe-версии в префиксе нет — сразу идём в
+    Portable .jar, не тратя время на скачивание и запуск установщика.
+
+    Перед скачиванием проверяем окружение: без Java portable-вариант
+    физически не запустится, поэтому предупреждаем сразу и предлагаем
+    установить JDK — а не роняем скрипт ошибкой в момент запуска.
+    """
+    info(f"{BOLD}Legacy Launcher{RESET}")
+
+    # 0. Окружение: Legacy Portable = чистая Java. Без неё дальше идти смысла нет.
+    java_bin, java_home, java_status = find_java()
+    if not java_bin:
+        warn(f"Java: {java_status}. Legacy Launcher Portable работает на Java.")
+        try:
+            answer = input(f"{MAGENTA}Скачать портативную JDK 17 сейчас? [Y/n]: {RESET}").strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            return False
+        if answer in ("", "y", "yes", "д", "да"):
+            if not install_portable_java():
+                err("JDK установить не удалось — Legacy Launcher без Java не запустить.")
+                hint("Попробуй позже: install-java, затем снова legacy")
+                return False
+            java_bin, java_home, java_status = find_java()
+        else:
+            hint("Отменено. Установи Java командой install-java, затем повтори legacy")
+            return False
+
+    # 1. Уже установлен через .exe-установщик?
+    found = _find_legacy_installed()
+    if found:
+        ok(f"Legacy Launcher уже установлен: {found}")
+        return True
+
+    warn("Wine-установщик Legacy Launcher известен крашем на Wine 11 (WOW64)")
+    info("Использую Portable (.jar) — работает без Wine")
+    print()
+    return setup_legacy_portable()
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  FABRIC / FABULOUSLY OPTIMIZED
+# ═══════════════════════════════════════════════════════════════════
+
+def download_fabric_installer():
+    installers_dir = WINE_DIR / "fabric"
+    installers_dir.mkdir(parents=True, exist_ok=True)
+    dest = installers_dir / "fabric-installer.jar"
+    # автофикс: битый/HTML-заглушка в кэше -> удалить и качнуть заново
+    _autofix_clean_file(dest, min_bytes=100 * 1024)
+    if _autofix_is_html_jar(dest):
+        warn("Кэш fabric-installer.jar — HTML-заглушка, автофикс: перекачиваю")
+        _autofix_remove(dest)
+    if dest.exists() and dest.stat().st_size > 100 * 1024:
+        return dest
+    try:
+        data = _http_get_json(FABRIC_META, timeout=30)
+        latest = data[0].get("version", "1.0.1")
+    except Exception:
+        latest = "1.0.1"
+    url = f"{FABRIC_MAVEN}/{latest}/fabric-installer-{latest}.jar"
+    info(f"Скачиваю Fabric installer {latest}...")
+    if download_file([("direct", url)], dest, "Fabric installer", min_size_mb=0):
+        if _autofix_is_html_jar(dest):
+            warn("Скачался HTML вместо JAR — автофикс: удаляю битый файл")
+            _autofix_remove(dest)
+            return None
+        return dest
+    return None
+
+
+def _maven_path(coord):
+    """'net.fabricmc:fabric-loader:0.19.5' -> 'net/fabricmc/fabric-loader/0.19.5/fabric-loader-0.19.5.jar'"""
+    g, a, v = coord.split(":")
+    return f"{g.replace('.', '/')}/{a}/{v}/{a}-{v}.jar"
+
+
+MAVEN_FORGE = "https://maven.minecraftforge.net/"
+
+
+def _download_lib(lib_entry, game_dir, extra_mirrors=None):
+    """Скачивает одну библиотеку профиля (Fabric/Forge) в libraries/.
+
+    extra_mirrors — доп. maven-базы (например maven.minecraftforge.net для
+    библиотек Forge, которых нет на fabric-maven/Central).
+    Возвращает True/False.
+    """
+    dl = lib_entry.get("downloads", {}) or {}
+    art = dl.get("artifact") or {}
+    rel = art.get("path")
+    if not rel:
+        name = lib_entry.get("name", "")
+        if ":" not in name:
+            return True   # native-rule без артефакта — не критично
+        rel = _maven_path(name)
+    dest = game_dir / "libraries" / rel
+    if dest.exists() and dest.stat().st_size > 0:
+        return True
+    urls = []
+    if art.get("url"):
+        urls.append(("direct", art["url"]))
+    for base in (extra_mirrors or []):
+        urls.append((base.rstrip("/").split("//")[-1], base + rel))
+    urls.append(("maven.fabricmc.net", MAVEN_FABRIC + rel))
+    urls.append(("Maven Central", MAVEN_CENTRAL + rel))
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    return bool(download_file(urls, dest, Path(rel).name, min_size_mb=0, silent=True))
+
+
+def install_fabric_profile(game_dir, mc_version, loader_version):
+    """Устанавливает Fabric БЕЗ Java: берёт готовый профиль с meta.fabricmc.net,
+    кладёт его в versions/<id>/ и скачивает библиотеки (loader+intermediary+mixin).
+
+    Это автофикс-путь: когда нет Java или installer упал, лаунчер всё равно
+    увидит рабочую версию Fabric после докачки vanilla jar (finish_version_install).
+    """
+    game_dir = Path(game_dir)
+    version_id = f"fabric-loader-{loader_version}-{mc_version}"
+    vdir = game_dir / "versions" / version_id
+    prof_path = vdir / f"{version_id}.json"
+    try:
+        profile = _http_get_json(
+            f"{FABRIC_META_API}/versions/loader/{mc_version}/{loader_version}/profile",
+            timeout=60)
+    except Exception as e:
+        debug.dbg_exc(e, "install_fabric_profile/meta")
+        warn(f"meta.fabricmc.net недоступен: {e}")
+        return False
+    if profile.get("id") != version_id:
+        profile["id"] = version_id
+    vdir.mkdir(parents=True, exist_ok=True)
+    prof_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    ok(f"Профиль Fabric создан: versions/{version_id}/")
+    libs = profile.get("libraries", [])
+    info(f"Скачиваю библиотеки Fabric ({len(libs)} шт.)...")
+    done = failed = 0
+    for l in libs:
+        if _download_lib(l, game_dir):
+            done += 1
+        else:
+            failed += 1
+    ok(f"Библиотек: {done}, ошибок: {failed}")
+    lp = game_dir / "launcher_profiles.json"
+    if not lp.exists():
+        lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
+    return failed == 0
+
+
+def install_fabric_loader(game_dir, mc_version, loader_version, java_bin="java"):
+    installer = download_fabric_installer()
+    if not installer:
+        err("Fabric installer не скачан")
+        return False
+    game_dir = Path(game_dir)
+    # Fabric installer refuse работать, если launcher directory не существует —
+    # раньше это давало "Launcher directory not found" и установка молча падала.
+    try:
+        (game_dir / "versions").mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        debug.dbg_exc(e, "install_fabric_loader/mkdir")
+        err(f"Не создать каталог игры {game_dir}: {e}")
+        return False
+    expected_json = game_dir / "versions" / f"fabric-loader-{loader_version}-{mc_version}" / f"fabric-loader-{loader_version}-{mc_version}.json"
+    info(f"Устанавливаю Fabric {loader_version} для MC {mc_version} в {game_dir}...")
+    try:
+        r = subprocess.run(
+            [java_bin, "-jar", str(installer), "client",
+             "-dir", str(game_dir),
+             "-mcversion", mc_version,
+             "-loader", loader_version,
+             "-noprofile"],
+            check=False, timeout=600, capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            err(f"Fabric installer код {r.returncode}")
+            out = ((r.stdout or "") + "\n" + (r.stderr or "")).strip()
+            if out:
+                print(out[-800:])
+            return False
+        if not expected_json.exists():
+            err(f"Профиль версии не создан: {expected_json}")
+            return False
+        ok(f"Fabric {loader_version} установлен")
+        return True
+    except FileNotFoundError:
+        err("Java не найдена (путь битый). Установи: install-java")
+        return False
+    except Exception as e:
+        debug.dbg_exc(e, "install_fabric_loader")
+        err(f"Fabric: {e}")
+        return False
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  ДОБОРКА ВЕРСИИ: vanilla jar + merged profile + assets index
+#  Без этого лаунчер видит профиль, но игра не стартует
+#  ("сборки не знают куда встать / появляются ошибки").
+# ═══════════════════════════════════════════════════════════════════
+
+def finish_version_install(game_dir, mc_version, version_id):
+    """Доводит установку до конца: скачивает client.jar Mojang,
+    объединяет профиль загрузчика с манифестом Minecraft и кладёт
+    assets-index. Всё — строго в <game_dir>/versions/."""
+    game_dir = Path(game_dir)
+    vdir = game_dir / "versions" / version_id
+    prof_path = vdir / f"{version_id}.json"
+    if not prof_path.exists():
+        err(f"Профиль не найден: {prof_path}")
+        return False
+    try:
+        manifest = _http_get_json(MOJANG_VERSION_MANIFEST)
+        entry = next(v for v in manifest["versions"] if v["id"] == mc_version)
+        vm = _http_get_json(entry["url"], timeout=60)
+    except Exception as e:
+        debug.dbg_exc(e, "finish_version/mojang")
+        warn(f"Mojang meta недоступна: {e}")
+        hint("Версия уже лежит в versions/ — лаунчер может докачать сам при запуске.")
+        return True
+
+    try:
+        profile = json.loads(prof_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        debug.dbg_exc(e, "finish_version/read_profile")
+        return False
+
+    # Уже доведено ранее?
+    if profile.get("inheritsFrom") == mc_version and profile.get("mainClass"):
+        ok("Версия уже доведена (merged-профиль)")
+    else:
+        merged = dict(vm)
+        merged["id"] = version_id
+        merged["inheritsFrom"] = mc_version
+        merged["jar"] = mc_version
+        merged["mainClass"] = profile.get("mainClass", vm.get("mainClass"))
+        merged["type"] = profile.get("type", "release")
+        libs = []
+        for l in profile.get("libraries", []) + vm.get("libraries", []):
+            l = dict(l)
+            l.pop("downloaders", None)
+            libs.append(l)
+        merged["libraries"] = libs
+        prof_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+        ok("Профиль объединён с манифестом Minecraft")
+
+    # vanilla client.jar -> versions/<mc>/<mc>.jar
+    jar_path = game_dir / "versions" / mc_version / f"{mc_version}.jar"
+    dl = vm.get("downloads", {}).get("client", {})
+    url = dl.get("url") or dl.get("raw", {}).get("url")   # старые версии имеют raw/server
+    sha1 = dl.get("sha1") or dl.get("raw", {}).get("sha1")
+    if url:
+        jar_path.parent.mkdir(parents=True, exist_ok=True)
+        if jar_path.exists() and sha1 and _sha1(jar_path) == sha1:
+            ok("client.jar уже на месте")
+        else:
+            info(f"Скачиваю Minecraft {mc_version} client.jar (~40 МБ)...")
+            if download_file([("Mojang", url)], jar_path, "Minecraft client", min_size_mb=5):
+                if sha1 and _sha1(jar_path) != sha1:
+                    warn("SHA-1 client.jar не совпал — удаляю битый файл")
+                    try:
+                        jar_path.unlink()
+                    except Exception as e:
+                        debug.dbg_exc(e, "minecraft")
+                else:
+                    ok("client.jar скачан и проверен")
+            else:
+                warn("client.jar не скачан — лаунчер докачает сам")
+    # assets index -> assets/indexes/<id>.json
+    assets = vm.get("assetIndex", {})
+    a_url, a_id = assets.get("url"), assets.get("id")
+    if a_url and a_id:
+        a_path = game_dir / "assets" / "indexes" / f"{a_id}.json"
+        a_path.parent.mkdir(parents=True, exist_ok=True)
+        if not a_path.exists():
+            info("Скачиваю индекс ресурсов (assets)...")
+            if download_file([("Mojang", a_url)], a_path, "Assets index", min_size_mb=0):
+                ok("Assets index скачан")
+            else:
+                warn("Assets index не скачан — не критично")
+    # launcher_profiles.json — без него Legacy/TLauncher считают папку «не игрой»
+    lp = game_dir / "launcher_profiles.json"
+    if not lp.exists():
+        lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
+        ok("Создан launcher_profiles.json")
+    return True
+
+
+def unpack_mod_files(manifest, game_dir):
+    """Доборка недостающих модов из манифеста .mrpack. Возвращает число успешных."""
+    fixed = 0
+    for entry in manifest.get("files", []):
+        path = entry.get("path", "")
+        env = entry.get("env", {})
+        if env.get("client") == "unsupported":
+            continue
+        dest = Path(game_dir) / path
+        hashes = entry.get("hashes", {})
+        sha512 = hashes.get("sha512")
+        if dest.exists() and sha512 and verify_sha512(dest, sha512)[0]:
+            continue
+        urls = entry.get("downloads", [])
+        if not urls:
+            continue
+        mirrors = [("direct", u) for u in urls]
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _autofix_remove(dest) if dest.exists() else None
+        if download_file(mirrors, dest, path.split("/")[-1], min_size_mb=0, silent=True):
+            if not sha512 or verify_sha512(dest, sha512)[0]:
+                fixed += 1
+    return fixed
+
+
+def unpack_mrpack_to_game(mrpack_path, game_dir, java_bin="java"):
+    info(f"{BOLD}Распаковка .mrpack{RESET}")
+    try:
+        with zipfile.ZipFile(mrpack_path, "r") as z:
+            names = z.namelist()
+            index_name = "modrinth.index.json"
+            if index_name not in names:
+                err("modrinth.index.json не найден")
+                return False
+            manifest = json.loads(z.read(index_name).decode("utf-8"))
+    except Exception as e:
+        debug.dbg_exc(e, "unpack_mrpack/open")
+        err(f"Открыть .mrpack: {e}")
+        return False
+    deps = manifest.get("dependencies", {})
+    mc_version = deps.get("minecraft")
+    loader_version = deps.get("fabric-loader") or deps.get("quilt-loader")
+    if not mc_version:
+        err("Не найдена версия Minecraft")
+        return False
+    info(f"MC {mc_version}, Fabric {loader_version or 'не указан'}")
+    version_id = None
+    if loader_version:
+        version_id = f"fabric-loader-{loader_version}-{mc_version}"
+        if not install_fabric_loader(game_dir, mc_version, loader_version, java_bin):
+            warn("Fabric installer не сработал — автофикс: ставлю профиль через meta.fabricmc.net (без Java)")
+            if install_fabric_profile(game_dir, mc_version, loader_version):
+                ok("Fabric установлен без Java (готовый профиль + библиотеки)")
+            else:
+                warn("И этот путь не сработал — mods/config всё равно лягут, лаунчер докачает сам")
+                version_id = None
+    files = manifest.get("files", [])
+    info(f"Скачиваю {len(files)} файлов модов...")
+    downloaded = 0
+    failed = 0
+    for entry in files:
+        path = entry.get("path", "")
+        env = entry.get("env", {})
+        if env.get("client") == "unsupported":
+            continue
+        dest = game_dir / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        hashes = entry.get("hashes", {})
+        sha512 = hashes.get("sha512")
+        if dest.exists() and sha512:
+            ok_hash, _ = verify_sha512(dest, sha512)
+            if ok_hash:
+                downloaded += 1
+                continue
+        urls = entry.get("downloads", [])
+        if not urls:
+            failed += 1
+            continue
+        mirrors = [("direct", u) for u in urls]
+        if download_file(mirrors, dest, path.split("/")[-1], min_size_mb=0, silent=True):
+            if sha512:
+                ok_hash, actual = verify_sha512(dest, sha512)
+                if not ok_hash:
+                    # автофикс: битый файл удалён + вторая попытка по всем зеркалам
+                    warn(f"  Хеш не совпал: {path} — автофикс: перекачиваю")
+                    _autofix_remove(dest)
+                    if download_file(mirrors, dest, path.split("/")[-1], min_size_mb=0, silent=True) \
+                            and verify_sha512(dest, sha512)[0]:
+                        downloaded += 1
+                        continue
+                    failed += 1
+                    continue
+            downloaded += 1
+        else:
+            failed += 1
+    ok(f"Модов: {downloaded}, ошибок: {failed}")
+    if failed and _ask_retry("скачать недостающие моды"):
+        again = unpack_mod_files(manifest, game_dir)
+        downloaded += again
+        failed -= again
+        ok(f"После автофикса: модов {downloaded}, ошибок {max(failed, 0)}")
+    try:
+        with zipfile.ZipFile(mrpack_path, "r") as z:
+            for prefix in ["overrides/", "client-overrides/"]:
+                for name in z.namelist():
+                    if name.startswith(prefix) and not name.endswith("/"):
+                        rel = name[len(prefix):]
+                        if not rel:
+                            continue
+                        target = game_dir / rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with z.open(name) as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+        ok("Overrides распакованы")
+    except Exception as e:
+        debug.dbg_exc(e, "unpack_mrpack/overrides")
+        warn(f"Overrides: {e}")
+    if version_id:
+        info("Доводим установку версии до конца (vanilla jar + профиль)...")
+        finish_version_install(game_dir, mc_version, version_id)
+    return True
+
+
+def _fo_is_release(tag, name=""):
+    """True, если тег/имя — чистый релиз (не alpha/beta/rc/dev/nightly)."""
+    s = f"{tag} {name}".lower()
+    return not re.search(r"alpha|beta|rc\d|[_\-.]rc|dev|nightly|snapshot|pre", s)
+
+
+def _pick_fo_release():
+    """Ищет последний RELEASE Fabulously Optimized на официальном GitHub.
+
+    Возвращает dict: tag, version, mrpack_url, mrpack_name, zip_url, zip_name, size.
+    Только release-версии: prerelease=False, draft отброшен, плюс фильтр
+    по имени тега (v14.1.0 годится, v15.0.0-alpha.5 / beta — нет).
+    .zip-ассет ищется как запасной вариант (если .mrpack недоступен).
+    """
+    releases = _github_get_json(f"{FO_GITHUB_API}?per_page=100", timeout=30)
+    best = None
+    for r in releases:
+        if r.get("draft") or r.get("prerelease"):
+            continue
+        tag = r.get("tag_name", "")
+        if not _fo_is_release(tag):
+            continue
+        assets = [a for a in r.get("assets", []) if _fo_is_release(a["name"])]
+        mrpack = next((a for a in assets if a["name"].endswith(".mrpack")), None)
+        if not mrpack:
+            continue
+        zip_asset = next((a for a in assets if a["name"].endswith(".zip")), None)
+        cand = {
+            "tag": tag,
+            "version": tag.lstrip("v"),
+            "mc_versions": [],
+            "mrpack_url": mrpack["browser_download_url"],
+            "mrpack_name": mrpack["name"],
+            "zip_url": zip_asset["browser_download_url"] if zip_asset else None,
+            "zip_name": zip_asset["name"] if zip_asset else None,
+            "size": mrpack.get("size", 0),
+        }
+        # сортировка по числовой части тега — берём самый свежий релиз
+        nums = [int(x) for x in re.findall(r"\d+", tag)]
+        key = tuple(nums + [0] * (6 - len(nums)))
+        cand["_key"] = key
+        if best is None or key > best["_key"]:
+            best = cand
+    if not best:
+        raise RuntimeError("На GitHub нет ни одной release-версии FO")
+    best.pop("_key")
+    return best
+
+
+def _validate_mrpack(path):
+    """True, если файл — валидный .mrpack с modrinth.index.json и версией MC."""
+    try:
+        with zipfile.ZipFile(path, "r") as z:
+            m = json.loads(z.read("modrinth.index.json").decode("utf-8"))
+        return bool(m.get("dependencies", {}).get("minecraft"))
+    except Exception:
+        return False
+
+
+def unpack_fo_zip_to_game(zip_path, game_dir, rel_version):
+    """Запасной путь установки FO: официальный .zip с GitHub Releases.
+
+    Внутри него modlist.html (ссылки на файлы CurseForge) + overrides/.
+    Скачиваем перечисленные моды по ссылкам в mods/, кладём overrides.
+    Профиль Fabric создаётся без Java через meta.fabricmc.net.
+    Возвращает True/False.
+    """
+    game_dir = Path(game_dir)
+    info(f"{BOLD}Установка из ZIP (запасной вариант){RESET}")
+    try:
+        with zipfile.ZipFile(zip_path, "r") as z:
+            modlist_html = ""
+            manifest_json = None
+            for name in z.namelist():
+                base = name.rsplit("/", 1)[-1]
+                if base == "modlist.html":
+                    modlist_html = z.read(name).decode("utf-8", errors="replace")
+                elif base == "manifest.json":
+                    try:
+                        manifest_json = json.loads(z.read(name))
+                    except Exception as e:
+                        debug.dbg_exc(e, "minecraft")
+            if not modlist_html:
+                err("В zip нет modlist.html")
+                return False
+            urls = re.findall(
+                r'href="(https://[^"]+/(?:download|files)/[^"]+\.jar)"', modlist_html)
+            mc_version = None
+            loader_version = None
+            if manifest_json:
+                mc_version = (manifest_json.get("minecraftVersion")
+                              or manifest_json.get("version"))
+                parts = str(manifest_json.get("manifestVersion", ""))
+                debug.dbg(f"manifest.json keys: {list(manifest_json.keys())}, mc={mc_version}, mf={parts}")
+            for name in z.namelist():
+                if "overrides/" not in name or name.endswith("/"):
+                    continue
+                rel = name.split("overrides/", 1)[1]
+                if not rel:
+                    continue
+                target = game_dir / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(name) as src, open(target, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            ok("Overrides из zip распакованы")
+    except Exception as e:
+        debug.dbg_exc(e, "unpack_fo_zip")
+        err(f"Распаковка zip: {e}")
+        return False
+
+    if not urls:
+        err("В modlist.html не нашлось ссылок на моды")
+        return False
+    # уникальные ссылки, сохраняя порядок
+    seen_u = set()
+    uniq_urls = [u for u in urls if not (u in seen_u or seen_u.add(u))]
+    info(f"Скачиваю {len(uniq_urls)} модов с CurseForge...")
+    mods_dir = game_dir / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    done = failed = 0
+    for u in uniq_urls:
+        fname = u.rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+        dest = mods_dir / fname
+        if dest.exists() and dest.stat().st_size > 10_000:
+            done += 1
+            continue
+        if download_file([("direct", u)], dest, fname, min_size_mb=0, silent=True):
+            done += 1
+        else:
+            failed += 1
+    ok(f"Модов: {done}, ошибок: {failed}")
+
+    # профиль Fabric: пробуем определить версию загрузчика из первого конфига
+    dep = game_dir / "config" / "fabric_loader_dependencies.json"
+    if dep.exists():
+        try:
+            d = json.loads(dep.read_text(encoding="utf-8"))
+            loader_version = (d.get("overrides", {}) or {}).get("java", {}).get("net.fabricmc.fabric-loader") \
+                or d.get("v")
+        except Exception as e:
+            debug.dbg_exc(e, "minecraft")
+    if not mc_version:
+        warn("Не удалось определить версию Minecraft из zip — лаунчер сам подскажет.")
+        hint(f"Профиль можно создать вручную: Fabric {loader_version or '?'} для нужной MC")
+        return True
+    if loader_version:
+        install_fabric_profile(game_dir, mc_version, loader_version)
+        finish_version_install(game_dir, mc_version, f"fabric-loader-{loader_version}-{mc_version}")
+    hint(f"FO v{rel_version} установлен из zip-варианта")
+    return True
+
+
+def setup_fabulously_optimized():
+    info(f"{BOLD}Скачивание Fabulously Optimized{RESET}")
+    hint("Источник: официальный GitHub (только RELEASE, без alpha/beta)")
+    try:
+        rel = _pick_fo_release()
+    except Exception as e:
+        debug.dbg_exc(e, "setup_fo/github")
+        err(f"GitHub API: {e}")
+        return False
+    info(f"Release: {rel['tag']} ({rel['mrpack_name']}, {rel['size'] // 1024} КБ)")
+
+    # ── Куда ставить: ищем реальные .minecraft / game на системе ──
+    found = choose_minecraft_dir(auto=True)
+    if found is None:
+        warn("Папка .minecraft (или game у Legacy) не найдена на системе.")
+        print()
+        info("Варианты:")
+        hint("1. Запусти любой лаунчер (legacy / Prism) один раз — он создаст папку игры")
+        hint("2. Укажи путь вручную")
+        try:
+            manual = input(f"{YELLOW}Путь к .minecraft (Enter — отказаться): {RESET}").strip()
+        except (KeyboardInterrupt, EOFError):
+            manual = ""
+        if manual and Path(manual).expanduser().is_dir():
+            found = Path(manual).expanduser()
+        elif manual:
+            err("Такой папки нет")
+            return False
+        else:
+            hint("Повтори `fo` после запуска лаунчера.")
+            return True
+    game_dir = Path(found)
+    (game_dir / "versions").mkdir(parents=True, exist_ok=True)
+    ok(f"Директория игры: {game_dir}")
+
+    java_bin, java_home, java_status = find_java()
+    if not java_bin:
+        info("Java не найдена — использую установку БЕЗ Java (meta.fabricmc.net)")
+
+    # ═══ Путь 1: основной — .mrpack с официального GitHub ═══
+    dest = WINE_DIR / rel["mrpack_name"]
+    _autofix_clean_file(dest, min_bytes=10 * 1024)
+    if dest.exists() and not _validate_mrpack(dest):
+        warn("Кэш .mrpack повреждён — автофикс: перекачиваю")
+        _autofix_remove(dest)
+    mrpack_ok = False
+    if dest.exists() or download_file(
+            [("GitHub (официально)", rel["mrpack_url"])] + make_github_mirrors(rel["mrpack_url"]),
+            dest, "Fabulously Optimized (.mrpack)", min_size_mb=0):
+        if _validate_mrpack(dest):
+            mrpack_ok = True
+        else:
+            _autofix_remove(dest)
+    if mrpack_ok:
+        ok(f".mrpack скачан и проверен: {dest}")
+        unpack_mrpack_to_game(dest, game_dir, java_bin or "java")
+        hint("Готово! Версия Fabric появится в лаунчере")
+        return True
+
+    # ═══ Путь 2: запасной — официальный .zip релиза + авто-разархивация ═══
+    if not rel.get("zip_url"):
+        err("Не удалось скачать .mrpack, а zip-ассета в релизе нет")
+        return False
+    warn("Основной .mrpack недоступен — автофикс: ставлю из официального zip релиза")
+    zpath = WINE_DIR / rel["zip_name"]
+    _autofix_clean_file(zpath, min_bytes=10 * 1024)
+    mirrors = [("GitHub (официально)", rel["zip_url"])] + make_github_mirrors(rel["zip_url"])
+    if not (zpath.exists() and zipfile.is_zipfile(zpath)) and \
+            not (download_file(mirrors, zpath, "Fabulously Optimized (.zip)", min_size_mb=0)
+                 and zipfile.is_zipfile(zpath)):
+        err("Ни .mrpack, ни .zip скачать не удалось")
+        hint("Проверь сеть/VPN или скачай вручную с https://github.com/Fabulously-Optimized/fabulously-optimized/releases")
+        return False
+    unpack_fo_zip_to_game(zpath, game_dir, rel["version"])
+    return True
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  OPTIMIZED FPS (Forge-модпак) + LUXIUM (шейдер-мод для Forge)
+#  Аналог `fo` для Forge: скачиваем .mrpack с Modrinth, удаляем Oculus
+#  (Iris-порт, не нужен — Luxium сам рисует шейдеры на Forge), ставим
+#  профиль Forge без Java и добавляем Luxium в mods/.
+# ═══════════════════════════════════════════════════════════════════
+
+# promotions_slim.json — исторический адрес; на свежем maven Forge он
+# может отсутствовать (404), поэтому фолбек — список версий из
+# стандартного maven-metadata.xml (всегда доступен на Reposilite).
+FORGE_PROMOTIONS_API = "https://maven.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json"
+
+
+def _forge_build_from_metadata(mc_version):
+    """Свежая доступная сборка Forge для MC по maven-metadata.xml."""
+    import xml.etree.ElementTree as ET
+    prefix = f"{mc_version}-"
+    try:
+        with _http_get(MAVEN_FORGE + "net/minecraftforge/forge/maven-metadata.xml",
+                       timeout=60, headers={"User-Agent": "wine-installer/2.5"}) as r:
+            root = ET.fromstring(r.read().decode("utf-8", errors="replace"))
+    except Exception as e:
+        debug.dbg_exc(e, "forge_maven_metadata")
+        return None
+    builds = [v.text for v in root.iter("version")
+              if v.text and v.text.startswith(prefix)]
+    if not builds:
+        return None
+
+    def key(b):
+        return tuple(int(x) if x.isdigit() else 0
+                     for x in b[len(prefix):].replace("-", ".").split("."))
+    return max(builds, key=key)[len(prefix):]
+
+
+def _forge_build_for(mc_version):
+    """Последний recommended build Forge для MC (fallback: latest/metadata)."""
+    try:
+        data = _http_get_json(FORGE_PROMOTIONS_API, timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "forge_promotions")
+        data = None
+    promos = data.get("promos", {}) if isinstance(data, dict) else {}
+    build = promos.get(f"{mc_version}-recommended") or promos.get(f"{mc_version}-latest")
+    if not build:
+        build = _forge_build_from_metadata(mc_version)
+    return build
+
+
+def forge_universal_urls(mc_version, forge_build):
+    """Ссылки на universal jar (maven официальный + зеркала CurseForge CDN)."""
+    long_id = f"{mc_version}-{forge_build}"
+    urls = [("Maven Forge",
+             f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar")]
+    for base in CF_EDGE_BASES:
+        urls.append((base.split("//")[-1].split(".")[0],
+                     f"{base}/files/2576/948/forge-{long_id}-universal.jar"))
+    return urls
+
+
+def _forge_profile_from_installer(mc_version, forge_build):
+    """Извлекает готовый профиль Forge из installer.jar (без запуска Java).
+
+    На maven.minecraftforge.net нет profile.json как отдельного артефакта —
+    профиль лежит внутри installer'а в `version.json`. Берём его оттуда:
+    так лаунчер получает корректные arguments/mainClass/logging вместо
+    заглушки с пустым списком библиотек.
+    """
+    urls = [(f"{MAVEN_FORGE}net/minecraftforge/forge/{mc_version}-{forge_build}/"
+             f"forge-{mc_version}-{forge_build}-installer.jar")] + \
+           [f"{base}/files/2576/948/forge-{mc_version}-{forge_build}-installer.jar"
+            for base in CF_EDGE_BASES]
+    tmp = WINE_DIR / f"forge-{mc_version}-{forge_build}-installer.jar.tmp"
+    # Первый URL — официальный maven Forge; зеркала CurseForge CDN добавлены
+    # на случай его недоступности (в РФ он не блокируется, но лишний фолбек
+    # не помешает). download_file сам проверит «бинарность» закачки.
+    mirrors = [("Maven Forge", urls[0])] + \
+              [("CF-зеркало", u) for u in urls[1:]]
+    if not download_file(mirrors, tmp,
+                         "Forge installer (для профиля)", min_size_mb=1, silent=True):
+        return None
+    try:
+        with zipfile.ZipFile(tmp, "r") as z:
+            raw = z.read("version.json")
+        data = json.loads(raw.decode("utf-8"))
+        if data.get("libraries"):
+            return data
+    except Exception as e:
+        debug.dbg_exc(e, "forge_profile_from_installer")
+    _autofix_remove(tmp)
+    return None
+
+
+def install_forge_profile(game_dir, mc_version, forge_build):
+    """Ставит Forge БЕЗ Java installer'а: profile-v2 + libraries + universal jar.
+
+    Лаунчер увидит версию `<mc>-forge-<build>` после finish_version_install.
+    Возвращает version_id или None.
+    """
+    game_dir = Path(game_dir)
+    version_id = f"{mc_version}-forge-{forge_build}"
+    vdir = game_dir / "versions" / version_id
+    prof_path = vdir / f"{version_id}.json"
+    long_id = f"{mc_version}-{forge_build}"
+
+    # 1. Профиль: installer.jar -> version.json (основной путь), затем
+    #    исторические URL profile.json с maven — на случай если вернутся.
+    profile = _forge_profile_from_installer(mc_version, forge_build)
+    if profile is None:
+        for url in (f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/win/server/profile.json",
+                    f"{MAVEN_FORGE}net/minecraftforge/forge/{long_id}/profile.json"):
+            try:
+                p = _http_get_json(url, timeout=60)
+                if p.get("libraries"):
+                    profile = p
+                    break
+            except Exception as e:
+                debug.dbg_exc(e, "install_forge_profile/fetch")
+    if profile is None:
+        warn("profile.json Forge недоступен — минимальный профиль (лаунчер докачает сам)")
+        profile = {"id": version_id, "inheritsFrom": mc_version, "jar": mc_version,
+                   "mainClass": "net.minecraftforge.userdev.LaunchTesting",
+                   "type": "release", "libraries": []}
+    profile["id"] = version_id
+    profile["inheritsFrom"] = mc_version
+    profile["jar"] = mc_version
+    if not profile.get("mainClass"):
+        profile["mainClass"] = "cpw.mods.bootstraplauncher.BootstrapLauncher"
+    vdir.mkdir(parents=True, exist_ok=True)
+    prof_path.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+    ok(f"Профиль Forge создан: versions/{version_id}/")
+
+    # 2. Библиотеки профиля (Forge-артефакты — с maven.minecraftforge.net).
+    #    В profile Forge у библиотек обычно нет downloads: путь считаем из
+    #    координат group:artifact:version и качаем с maven-зеркал.
+    libs = profile.get("libraries", [])
+    info(f"Скачиваю библиотеки Forge ({len(libs)} шт.)...")
+    done = failed = 0
+    for l in libs:
+        if _download_lib(l, game_dir, extra_mirrors=[MAVEN_FORGE]):
+            done += 1
+        else:
+            failed += 1
+    ok(f"Библиотек: {done}, ошибок: {failed}")
+
+    # 2b. Maven-main jar: в arguments профиля это "<fmlonly-client-id>-sha..."
+    #     (не maven-координаты), поэтому его не скачивает цикл библиотек.
+    #     Извлекаем имя из profile и качаем с maven Forge по тому же пути,
+    #     что кладёт официальный installer.
+    args = profile.get("arguments", {})
+    jvm_args = args.get("jvm", []) if isinstance(args, dict) else []
+    main_id = None
+    for a in jvm_args:
+        if isinstance(a, str) and a.startswith("${") and "client.jar" not in a:
+            continue
+        if isinstance(a, str) and re.match(r"fmlonly-client-", a):
+            main_id = a
+            break
+    if main_id is None:   # аргументы могут быть {"rules":..., "value":...}
+        for a in jvm_args:
+            val = a.get("value") if isinstance(a, dict) else a
+            vals = val if isinstance(val, list) else [val]
+            for x in vals:
+                if isinstance(x, str) and x.startswith("fmlonly-client-"):
+                    main_id = x
+    if main_id:
+        rel = f"net/minecraftforge/forge/{main_id}/{main_id}.jar"
+        dest = game_dir / "libraries" / rel
+        if not dest.exists():
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if download_file([("Maven Forge", MAVEN_FORGE + rel)],
+                             dest, "Forge maven-main jar", min_size_mb=0, silent=True):
+                ok("maven-main jar скачан")
+            else:
+                _autofix_remove(dest)
+
+    # 3. Universal jar -> versions/<id>/<id>.jar (launchedVersionJar в profile.json)
+    art_path = None
+    for l in libs:
+        nm = l.get("name", "")
+        if nm.startswith("net.minecraftforge:forge:") and nm.endswith(":" + long_id):
+            art_path = l.get("downloads", {}).get("artifact", {}).get("path")
+            break
+    dest_jar = vdir / f"{version_id}.jar"
+    if not dest_jar.exists():
+        rel = art_path or f"net/minecraftforge/forge/{long_id}/forge-{long_id}-universal.jar"
+        got = download_file([("Maven Forge", MAVEN_FORGE + rel)] + forge_universal_urls(mc_version, forge_build),
+                           dest_jar, "Forge universal", min_size_mb=1)
+        ok("Forge universal jar скачан") if got else warn("Universal jar не скачан — лаунчер докачает сам")
+    lp = game_dir / "launcher_profiles.json"
+    if not lp.exists():
+        lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
+    return version_id
+
+
+# NOTE: проекта «luxium» на Modrinth нет (API отдаёт 404) — константа
+# оставлена только как фолбек на случай появления зеркала мода там.
+# Основной источник после локального JAR из репозитория — CurseForge API.
+LUXIUM_FILES_API = "https://api.modrinth.com/v2/project/luxium/files"
+
+
+def _luxium_fallback_urls():
+    """Запасные прямые ссылки на Luxium .jar (CurseForge CDN, file 5208596).
+
+    ВАЖНО: edge.forgecdn.net отдаёт 403/302 (редирект на подписанный URL),
+    а urllib не следует 302 автоматически — эти зеркала работают лишь в том
+    случае, если скачивание ведётся через curl-бэкенд download_file().
+    Надёжный сетевой путь — _luxium_curseforge_api_url() (нужен ключ).
+    """
+    return [(base.split("//")[-1].split(".")[0],
+             f"{base}/files/5208/596/Luxia-Shaders-forge-1.20.1-1.4.1.jar")
+            for base in CF_EDGE_BASES]
+
+
+def _luxium_curseforge_api_url():
+    """Прямой download-URL с api.curseforge.com для файла Luxium 5208596.
+
+    Возвращает None без API-ключа (CurseForge официально требует его);
+    задаётся переменной окружения WI_CF_API_KEY.
+    """
+    key = os.environ.get("WI_CF_API_KEY", "")
+    if not key:
+        return None
+    return (f"https://api.curseforge.com/v1/mods/864217/files/5208596/download-url"
+            f"?token={key}")
+
+
+def _luxium_curseforge_direct():
+    """[(label, url)] по CurseForge API: JSON {data: url} -> реальная ссылка."""
+    out = []
+    api = _luxium_curseforge_api_url()
+    if not api:
+        return out
+    try:
+        data = _http_get_json(api, timeout=30)
+        url = data.get("data") if isinstance(data, dict) else None
+        if isinstance(url, str) and url.startswith("http"):
+            out.append(("CurseForge API", url))
+    except Exception as e:
+        debug.dbg_exc(e, "luxium/curseforge_api")
+    return out
+
+
+def _luxium_local_jars():
+    """Локальные .jar Luxium: корень репозитория (git clone) + кэш WINE_DIR.
+
+    Порог размера — 5 МБ: релизные сборки Luxium весят ~7-20 МБ, а меньше —
+    почти наверняка битая загрузка или заглушка.
+    """
+    found = []
+    for base in (REPO_ROOT, WINE_DIR):
+        try:
+            if not base.is_dir():
+                continue
+            for p in sorted(base.glob("*uxi*.jar"),
+                            key=lambda p: p.stat().st_mtime, reverse=True):
+                # имя с подстрокой "luxi"/"luxia" (Luxium / Luxia-Shaders)
+                low = p.name.lower()
+                if ("luxi" not in low and "luxia" not in low) \
+                        or p.stat().st_size <= 5 * 1024 * 1024 \
+                        or not zipfile.is_zipfile(p):
+                    continue
+                if not any(p.name == q.name for q in found):
+                    found.append(p)
+        except Exception as e:
+            debug.dbg_exc(e, "luxium/local")
+    return found
+
+
+def install_luxium_mod(game_dir):
+    """Luxium («Let there be light», шейдер-рендер для Forge 1.20.1) -> mods/.
+
+    Порядок: 1) .jar рядом с кодом (корень репозитория после `git clone`);
+    2) локальный кэш WINE_DIR; 3) Modrinth API; 4) зеркала CurseForge CDN.
+    SHA-1 проверяется, если есть.
+    """
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    # уже стоит?
+    for f in mods_dir.glob("*.jar"):
+        if "luxium" in f.name.lower() or "luxia" in f.name.lower():
+            ok(f"Luxium уже установлен: {f.name}")
+            return True
+
+    # 1-2. Локальные файлы: сначала из клонированного репо, затем из кэша
+    for cand in _luxium_local_jars():
+        shutil.copy2(cand, mods_dir / cand.name)
+        ok(f"Luxium из локального файла: {cand.name}")
+        return True
+
+    # 2. Modrinth: файлы проекта luxium, фильтр по side client + MC 1.20.1
+    try:
+        files = _http_get_json(LUXIUM_FILES_API + "?limit=100", timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "luxium/modrinth")
+        files = []
+    candidates = []
+    for fv in files if isinstance(files, list) else []:
+        sides = fv.get("loads") or []
+        if "client" not in sides:
+            continue
+        gvs = fv.get("game_versions") or []
+        # Luxium привязан к сборкам Forge 47.x (= MC 1.20.1): фильтруем по side-номеру
+        if "1.20.1" not in gvs and str(LUXIUM_MC_SIDE) not in "".join(map(str, gvs)):
+            continue
+        candidates.append(fv)
+    for fv in candidates:
+        url = fv.get("url")
+        filename = fv.get("filename", "luxium.jar")
+        sha1 = (fv.get("hashes") or {}).get("sha1", "")
+        dest = WINE_DIR / filename
+        mirrors = [("Modrinth", url)] + _luxium_fallback_urls()
+        if not (dest.exists() and (not sha1 or verify_sha1(dest, sha1)[0])):
+            _autofix_remove(dest) if dest.exists() else None
+            if not download_file(mirrors, dest, filename, min_size_mb=0):
+                continue
+            if sha1 and not verify_sha1(dest, sha1)[0]:
+                _autofix_remove(dest)
+                continue
+        shutil.copy2(dest, mods_dir / filename)
+        ok(f"Luxium установлен в mods/: {filename}")
+        return True
+
+    # 3. CurseForge: сначала API (нужен WI_CF_API_KEY), затем CDN-зеркала
+    cf_dest = WINE_DIR / "Luxia-Shaders-forge-1.20.1-1.4.1.jar"
+    for name, url in _luxium_curseforge_direct() + _luxium_fallback_urls():
+        if download_file([(name, url)], cf_dest, "Luxium (CurseForge)", min_size_mb=0) \
+                and zipfile.is_zipfile(cf_dest):
+            shutil.copy2(cf_dest, mods_dir / cf_dest.name)
+            ok(f"Luxium установлен в mods/: {cf_dest.name}")
+            return True
+    warn("Luxium скачать не удалось — положи luxium_*.jar в "
+         f"{WINE_DIR} или в корень репозитория и повтори (файл можно взять "
+         "на https://www.curseforge.com/minecraft/mc-mods/luxium/files)")
+    return False
+
+
+def _local_mod_jars(sub, bases=None, min_kb=200):
+    """Локальные .jar мода ЛЮБОГО имени: подстрока `sub` в имени файла.
+
+    Ищем в корне репозитория (git clone, рядом с wine.py) и кэше WINE_DIR.
+    Порог 200 КБ + проверка zip-магии отсекают HTML-заглушки и битые качалки.
+    """
+    found = []
+    for base in (bases or (REPO_ROOT, WINE_DIR)):
+        try:
+            if not base.is_dir():
+                continue
+            for p in sorted(base.glob("*.jar"),
+                            key=lambda p: p.stat().st_mtime, reverse=True):
+                low = p.name.lower()
+                if sub not in low or p.stat().st_size < min_kb * 1024 \
+                        or not zipfile.is_zipfile(p):
+                    continue
+                if not any(p.name == q.name for q in found):
+                    found.append(p)
+        except Exception as e:
+            debug.dbg_exc(e, "local_mod_jars")
+    return found
+
+
+def install_embeddium_mod(game_dir):
+    """Embeddium (обязательная зависимость Luxium, mods.toml mandatory=true) -> mods/.
+
+    Без него Luxium крашит игру на старте, а Modrinth CDN (cdn.modrinth.com)
+    в РФ может блокироваться — поэтому порядок источников такой:
+      1) уже стоит в mods/;
+      2) локальный jar ЛЮБОГО имени (embeddium-0.3.31+mc1.20.1.jar,
+         Embeddium.jar, ...) в корне репо рядом с wine.py или в кэше WINE_DIR
+         — офлайн, без сети;
+      3) Modrinth files API: версия фильтруется по versionRange из mods.toml
+         Luxium (embeddium_version_range()) + game_versions 1.20.1 + sha1;
+         скачивание файла идёт через зеркала MRCDN_PROXIES, прямой URL — последним.
+    При неудаче — честный False + подсказка, куда положить jar.
+    """
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    # уже установлен?
+    for f in mods_dir.glob("*.jar"):
+        if "embeddium" in f.name.lower():
+            ok(f"Embeddium уже установлен: {f.name}")
+            return True
+
+    # 1. Локальный jar любого имени — полный офлайн (главный путь для РФ)
+    for cand in _local_mod_jars("embeddium"):
+        shutil.copy2(cand, mods_dir / cand.name)
+        ok(f"Embeddium из локального файла: {cand.name}")
+        return True
+
+    # 2. Modrinth API (сам api.modrinth.com обычно доступен; качаем через зеркала)
+    lo, hi = embeddium_version_range()
+    versions = []
+    try:
+        versions = _http_get_json(EMBEDDIUM_VERSIONS_API + "?limit=100",
+                                  timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "embeddium/modrinth_api")
+    candidates = []
+    for v_ in versions if isinstance(versions, list) else []:
+        # status: "release" | "beta" | "alpha"; listed = обычные релизы (проверено
+        # живым API: у embeddium 0.3.31+mc1.20.1 status="listed")
+        if v_.get("status") not in (None, "release", "listed"):
+            continue
+        gvs = v_.get("game_versions") or []
+        if EMBEDDIUM_MC_VERSION not in gvs:
+            continue
+        sides = v_.get("loaders") or []
+        if "forge" not in sides:
+            continue
+        env = v_.get("env") or {}
+        if env.get("client") == "unsupported":
+            continue
+        ver = v_.get("version_number", "")
+        vt = _ver_tuple(ver)
+        if vt < _ver_tuple(lo):
+            continue
+        if hi and vt >= _ver_tuple(hi):
+            continue
+        # берём client-файл (.jar), не .mrpack
+        f = next((x for x in (v_.get("files") or [])
+                  if (x.get("filename") or "").endswith(".jar")
+                  and not x.get("filename", "").endswith("-slim.jar")), None)
+        if f is None:
+            continue
+        candidates.append((v_, f))
+    for v_, fv in candidates:   # API отдаёт свежие первыми
+        url = fv.get("url")
+        filename = fv.get("filename", "embeddium.jar")
+        sha1 = (fv.get("hashes") or {}).get("sha1", "")
+        dest = WINE_DIR / filename
+        mirrors = modrinth_file_mirrors(url)
+        if not mirrors:
+            continue
+        if dest.exists() and sha1 and not verify_sha1(dest, sha1)[0]:
+            _autofix_remove(dest)
+        if not (dest.exists() or download_file(mirrors, dest,
+                                               f"Embeddium ({filename})",
+                                               min_size_mb=0)):
+            continue
+        if not zipfile.is_zipfile(dest):
+            _autofix_remove(dest)
+            continue
+        if sha1 and not verify_sha1(dest, sha1)[0]:
+            _autofix_remove(dest)
+            continue
+        shutil.copy2(dest, mods_dir / filename)
+        ok(f"Embeddium установлен в mods/: {filename}")
+        return True
+
+    warn("Embeddium скачать не удалось (зависимость Luxium обязательна!) — "
+         f"положи embeddium*.jar (любого имени) в {REPO_ROOT} рядом с wine.py "
+         f"или в {WINE_DIR} и повтори `ofps`. Файл: "
+         "https://modrinth.com/mod/embeddium/version/"
+         f"{lo}+mc{EMBEDDIUM_MC_VERSION}")
+    return False
+
+
+# Pin: Modrinth version id релиза Optimized fps для Forge 1.20.1 (v2.4.10) —
+# ровно та сборка, с которой протестирован Luxium 2.8.0. Свежие релизы мода
+# переехали на NeoForge (MC 26.x), где Luxium не работает, поэтому сначала
+# пробуем этот id, и только потом ищем подходящий Forge-релиз по API.
+OFPS_FORGE_VERSION_ID = os.environ.get("WI_OFPS_VERSION_ID", "bf2aWUzR")
+
+
+def _ofps_release_from_version(v):
+    """Версия Modrinth -> dict релиза ofps (или None, если .mrpack нет)."""
+    mr = next((f for f in v.get("files", [])
+               if f.get("filename", "").endswith(".mrpack")), None)
+    if not mr:
+        return None
+    return {"version": v.get("version_number", ""),
+            "mrpack_url": mr["url"],
+            "mrpack_name": mr["filename"],
+            "size": mr.get("filesize", 0)}
+
+
+def _pick_ofps_release():
+    """Релиз Optimized fps именно для Forge 1.20.1 (не NeoForge 26.x!).
+
+    Luxium существует только под Forge 1.20.1, поэтому гонка за «самым
+    свежим» релизом модпака ломает установку: актуальные версии FO-modpack
+    ставятся на NeoForge/MC 26. Порядок: захардкоженный pinned id ->
+    поиск самого свежего release c forge+1.20.1 в зависимостях.
+    """
+    # 1. Pinned-релиз (тот самый bf2aWUzR со страницы модпака)
+    try:
+        v = _http_get_json(
+            f"https://api.modrinth.com/v2/version/{OFPS_FORGE_VERSION_ID}",
+            timeout=30)
+        if isinstance(v, dict) and v.get("files"):
+            rel = _ofps_release_from_version(v)
+            if rel:
+                return rel
+    except Exception as e:
+        debug.dbg_exc(e, "ofps/pinned")
+    # 2. Фолбек: среди релизов ищем тот, что на Forge 1.20.x
+    try:
+        versions = _http_get_json(OFPS_MODRINTH_API + "?limit=100", timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "ofps/modrinth")
+        raise RuntimeError(f"Modrinth API: {e}")
+    best = None
+    for v in versions if isinstance(versions, list) else []:
+        if v.get("version_type") != "release":
+            continue
+        deps = {d.get("project_id"): d for d in v.get("dependencies", [])}
+        # forge-проект на Modrinth = "nUc7rf2x"; neoforge не подходит (Luxium
+        # требует именно MinecraftForge 47.x)
+        forge_dep = deps.get("nUc7rf2x")
+        gvs = v.get("game_versions", [])
+        if not forge_dep or not any(g.startswith("1.20") for g in gvs):
+            continue
+        if _ofps_release_from_version(v) is None:
+            continue
+        best = v
+        break   # API отдаёт свежие первыми — берём первый подходящий
+    if best is None:
+        raise RuntimeError("На Modrinth не найдено релиза Optimized fps для Forge 1.20.1")
+    return _ofps_release_from_version(best)
+
+
+def _ofps_skip_entry(entry):
+    """True, если файл .mrpack не ставим: серверный или Oculus (его заменяет Luxium)."""
+    env = entry.get("env", {})
+    if env.get("client") == "unsupported":
+        return True
+    path = entry.get("path", "").lower()
+    if not path.startswith("mods/"):
+        return False
+    fname = path.rsplit("/", 1)[-1]
+    return fname.startswith("oculus") or "-oculus" in fname
+
+
+def unpack_mrpack_forge(mrpack_path, game_dir):
+    """Распаковка .mrpack в режиме Forge: без установки Fabric, с удалением Oculus.
+
+    Возвращает (mc_version, forge_build) или (None, None).
+    """
+    try:
+        with zipfile.ZipFile(mrpack_path, "r") as z:
+            if "modrinth.index.json" not in z.namelist():
+                err("modrinth.index.json не найден")
+                return None, None
+            manifest = json.loads(z.read("modrinth.index.json").decode("utf-8"))
+    except Exception as e:
+        debug.dbg_exc(e, "unpack_mrpack_forge/open")
+        err(f"Открыть .mrpack: {e}")
+        return None, None
+    deps = manifest.get("dependencies", {})
+    mc_version = deps.get("minecraft")
+    forge_build = deps.get("forge")
+    if not mc_version:
+        err("Не найдена версия Minecraft в манифесте")
+        return None, None
+    if not forge_build:
+        forge_build = _forge_build_for(mc_version)
+        if forge_build:
+            info(f"Версия Forge из promotions_slim: {forge_build}")
+    if not forge_build:
+        err("В модпаке нет зависимости forge и promotions_slim недоступен")
+        return mc_version, None
+
+    # ── список файлов: пропускаем Oculus (шейдер-мод на Iris — его заменяет Luxium)
+    files = [e for e in manifest.get("files", []) if not _ofps_skip_entry(e)]
+    skipped = len(manifest.get("files", [])) - len(files)
+    info(f"MC {mc_version}, Forge {forge_build}; файлов: {len(files)} "
+         f"(пропущено Oculus/серверных: {skipped})")
+    game_dir = Path(game_dir)
+    downloaded = failed = 0
+    for entry in files:
+        path = entry.get("path", "")
+        dest = game_dir / path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        hashes = entry.get("hashes", {})
+        sha512 = hashes.get("sha512")
+        if dest.exists() and sha512 and verify_sha512(dest, sha512)[0]:
+            downloaded += 1
+            continue
+        urls = entry.get("downloads", [])
+        if not urls:
+            failed += 1
+            continue
+        mirrors = [("direct", u) for u in urls]
+        if download_file(mirrors, dest, path.split("/")[-1], min_size_mb=0, silent=True):
+            if not sha512 or verify_sha512(dest, sha512)[0]:
+                downloaded += 1
+                continue
+            _autofix_remove(dest)
+            if download_file(mirrors, dest, path.split("/")[-1], min_size_mb=0, silent=True) \
+                    and verify_sha512(dest, sha512)[0]:
+                downloaded += 1
+                continue
+        failed += 1
+    ok(f"Модов: {downloaded}, ошибок: {failed}")
+    if failed and _ask_retry("скачать недостающие моды"):
+        again = unpack_mod_files({k: v for k, v in manifest.items()}, game_dir)
+        downloaded += again
+        failed = max(failed - again, 0)
+        ok(f"После автофикса: модов {downloaded}, ошибок {failed}")
+
+    # ── overrides (config, optionsshaders и т.п.)
+    try:
+        with zipfile.ZipFile(mrpack_path, "r") as z:
+            for prefix in ["overrides/", "client-overrides/"]:
+                for name in z.namelist():
+                    if name.startswith(prefix) and not name.endswith("/"):
+                        rel = name[len(prefix):]
+                        if not rel:
+                            continue
+                        target = game_dir / rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with z.open(name) as src, open(target, "wb") as dst:
+                            shutil.copyfileobj(src, dst)
+        ok("Overrides распакованы")
+    except Exception as e:
+        debug.dbg_exc(e, "unpack_mrpack_forge/overrides")
+        warn(f"Overrides: {e}")
+
+    # ── на всякий случай удаляем Oculus, если он лежал в папке mods ранее
+    removed = _remove_oculus_from_mods(game_dir)
+    if removed:
+        ok(f"Удалено старых копий Oculus: {removed}")
+    return mc_version, forge_build
+
+
+def _remove_oculus_from_mods(game_dir):
+    n = 0
+    for f in (Path(game_dir) / "mods").glob("*.jar"):
+        name = f.name.lower()
+        if name.startswith("oculus") or "-oculus" in name:
+            _autofix_remove(f)
+            n += 1
+    return n
+
+
+def setup_optimized_fps():
+    info(f"{BOLD}Скачивание Optimized fps (Forge-модпак){RESET}")
+    hint("Без мода Oculus — шейдеры рисует Luxium (Forge 1.20.1)")
+    try:
+        rel = _pick_ofps_release()
+    except Exception as e:
+        debug.dbg_exc(e, "setup_ofps")
+        err(f"{e}")
+        return False
+    info(f"Релиз: {rel['version']} ({rel['mrpack_name']}, {rel['size'] // 1024} КБ)")
+
+    found = choose_minecraft_dir(auto=True)
+    if found is None:
+        warn("Папка .minecraft (или game у Legacy) не найдена на системе.")
+        print()
+        hint("1. Запусти любой лаунчер (legacy / Prism) один раз — он создаст папку игры")
+        hint("2. Укажи путь вручную")
+        try:
+            manual = input(f"{YELLOW}Путь к .minecraft (Enter — отказаться): {RESET}").strip()
+        except (KeyboardInterrupt, EOFError):
+            manual = ""
+        if manual and Path(manual).expanduser().is_dir():
+            found = Path(manual).expanduser()
+        elif manual:
+            err("Такой папки нет")
+            return False
+        else:
+            hint("Повтори `ofps` после запуска лаунчера.")
+            return True
+    game_dir = Path(found)
+    (game_dir / "versions").mkdir(parents=True, exist_ok=True)
+    ok(f"Директория игры: {game_dir}")
+
+    dest = WINE_DIR / rel["mrpack_name"]
+    _autofix_clean_file(dest, min_bytes=10 * 1024)
+    if dest.exists() and not _validate_mrpack(dest):
+        warn("Кэш .mrpack повреждён — автофикс: перекачиваю")
+        _autofix_remove(dest)
+    mirrors = [("Modrinth", rel["mrpack_url"])]
+    if not (dest.exists() or download_file(mirrors, dest, "Optimized fps (.mrpack)", min_size_mb=0)):
+        err("Скачать .mrpack не удалось")
+        hint("Проверь сеть/VPN или скачай вручную: https://modrinth.com/modpack/optimized-fps/versions")
+        return False
+    if not _validate_mrpack(dest):
+        _autofix_remove(dest)
+        err("Скачанный файл не похож на валидный .mrpack")
+        return False
+    ok(f".mrpack скачан и проверен: {dest}")
+
+    mc_version, forge_build = unpack_mrpack_forge(dest, game_dir)
+    if not mc_version or not forge_build:
+        return False
+    version_id = install_forge_profile(game_dir, mc_version, forge_build)
+    if not version_id:
+        return False
+    install_luxium_mod(game_dir)
+    # Embeddium — mandatory-зависимость Luxium (mods.toml): без неё игра не
+    # стартует. Качаем через зеркала Modrinth CDN либо берём локальный jar.
+    install_embeddium_mod(game_dir)
+    info("Доводим установку версии до конца (vanilla jar + профиль)...")
+    finish_version_install(game_dir, mc_version, version_id)
+    ok(f"Готово! Версия {version_id} появится в лаунчере")
+    hint("Шейдеры: команда `shaders` (Luxium читает обычные shaderpacks/*.zip)")
+    return True
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  OPTIFINE
+# ═══════════════════════════════════════════════════════════════════
+
+def _optifine_versions_from_html(html):
+    """[(mc_ver, opti_ver), ...] в порядке страницы (свежие сверху)."""
+    out = []
+    seen = set()
+    for m in re.finditer(r'OptiFine_(\d+\.\d+(?:\.\d+)?)_HD_U_([A-Z]\w+)\.jar', html):
+        key = (m.group(1), m.group(2))
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def setup_optifine():
+    info(f"{BOLD}Скачивание OptiFine{RESET}")
+    try:
+        with _http_get(OPTIFINE_PAGE, timeout=30,
+                       headers={"User-Agent": "Mozilla/5.0"}) as r:
+            html = r.read().decode("utf-8", errors="replace")
+    except Exception as e:
+        debug.dbg_exc(e, "setup_optifine/page")
+        err(f"Страница: {e}")
+        return False
+    versions = _optifine_versions_from_html(html)
+    if not versions:
+        err("На странице OptiFine не найдено ни одной версии")
+        hint("Возможно, сайт отдал заглушку/антибот. Попробуй позже.")
+        return False
+
+    # ── Куда ставить: ищем реальные .minecraft / game на системе ──
+    found = choose_minecraft_dir(auto=True)
+    if found is None:
+        warn("Папка .minecraft (или game у Legacy) не найдена на системе.")
+        try:
+            manual = input(f"{YELLOW}Путь к .minecraft (Enter — отказаться): {RESET}").strip()
+        except (KeyboardInterrupt, EOFError):
+            manual = ""
+        if manual and Path(manual).expanduser().is_dir():
+            found = Path(manual).expanduser()
+        else:
+            if manual:
+                err("Такой папки нет")
+            hint("Запусти сначала любой лаунчер — он создаст папку игры.")
+            return False
+    game_dir = Path(found)
+    ok(f"Директория игры: {game_dir}")
+
+    # ── Подбор версии под уже установленные в games/versions ──
+    installed = []
+    vdir = game_dir / "versions"
+    if vdir.is_dir():
+        installed = sorted((d.name for d in vdir.iterdir() if d.is_dir()), reverse=True)
+    mc_in_installed = []
+    for name in installed:
+        for m in re.finditer(r"(\d+\.\d+(?:\.\d+)?)", name):
+            if m.group(1) not in mc_in_installed:
+                mc_in_installed.append(m.group(1))
+    pick = None
+    for mc_ver, opti_ver in versions:              # свежие релизы OptiFine сверху
+        if mc_ver in mc_in_installed:
+            pick = (mc_ver, opti_ver)
+            break
+    if pick:
+        info(f"Подобрал версию под установленную в игре: MC {pick[0]}")
+    else:
+        pick = versions[0]
+        if installed:
+            warn("Точного совпадения с версиями в games/versions нет — беру свежий OptiFine")
+        info(f"MC {pick[0]}, OptiFine HD U {pick[1]}")
+        try:
+            ans = input(f"{YELLOW}Сменить версию? [y/N]: {RESET}").strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            ans = "n"
+        if ans in ("y", "д", "да"):
+            print("Доступные (первые 15):")
+            shown = versions[:15]
+            for i, (mv, ov) in enumerate(shown, 1):
+                print(f"  {CYAN}{i}{RESET}) MC {mv}, HD U {ov}")
+            try:
+                c = int(input("Номер: ").strip()) - 1
+                if 0 <= c < len(shown):
+                    pick = shown[c]
+            except (ValueError, IndexError, KeyboardInterrupt, EOFError):
+                pass
+    mc_ver, opti_ver = pick
+    fname = f"OptiFine_{mc_ver}_HD_U_{opti_ver}.jar"
+    url = f"http://optifine.net/adloadx?f={fname}"
+    dest = WINE_DIR / fname
+    # автофикс: битый кэш OptiFine (HTML вместо JAR) чистим заранее
+    if _autofix_is_html_jar(dest):
+        warn(f"Кэш {fname} — HTML-заглушка, автофикс: перекачиваю")
+        _autofix_remove(dest)
+    if not dest.exists():
+        if not download_file([("direct", url)], dest, "OptiFine", min_size_mb=0):
+            err("Не удалось скачать")
+            return False
+    # скачанный "jar" с adloadx иногда оказывается HTML-заглушкой
+    head = b""
+    try:
+        with open(dest, "rb") as f:
+            head = f.read(4)
+    except Exception as e:
+        debug.dbg_exc(e, "minecraft")
+    if head != b"PK\x03\x04":
+        err("Скачался не JAR (похоже на страницу-заглушку optifine.net)")
+        hint("Открой браузером https://optifine.net/downloads, скачай вручную,")
+        hint(f"положи файл в {WINE_DIR} и повтори команду — файл уже будет там.")
+        _autofix_remove(dest)
+        return False
+    ok(f"Скачано: {dest}")
+    java_bin, java_home, java_status = find_java()
+    if not java_home:
+        warn(f"Java: {java_status}")
+        hint("Для OptiFine installer нужна Java с GUI (AWT).")
+        try:
+            answer = input(f"{MAGENTA}Скачать портативную JDK 17? [Y/n]: {RESET}").strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            answer = "n"
+        if answer in ("", "y", "yes", "д", "да"):
+            if not install_portable_java():
+                return False
+            java_bin, java_home, java_status = find_java()
+        if not java_home:
+            err("Java с GUI так и не найдена")
+            return False
+    if java_bin is None:
+        err("Java не найдена")
+        return False
+    ok(f"Java: {java_home or java_bin} ({java_status})")
+    game_path = str(game_dir)
+    clipboard_ok = copy_to_clipboard(game_path)
+    info("Запускаю установщик OptiFine...")
+    print()
+    print(f"{BOLD}В поле 'Folder' вставь путь:{RESET}")
+    print(f"  {CYAN}{game_path}{RESET}")
+    if clipboard_ok:
+        ok("Путь уже в буфере обмена (Ctrl+V в поле Folder)")
+    else:
+        hint("Выдели и скопируй вручную")
+    print()
+    try:
+        subprocess.run([java_bin, "-jar", str(dest)], check=False)
+    except FileNotFoundError:
+        err("Не запустить: битый путь к Java. Установи заново: install-java")
+        return False
+    except Exception as e:
+        debug.dbg_exc(e, "setup_optifine/run")
+        err(f"Не запустить: {e}")
+        return False
+
+    # ── Проверяем результат и добираем недостающее ──
+    of_vdir = game_dir / "versions" / f"OptiFine_{mc_ver}"
+    of_json = game_dir / "versions" / f"OptiFine_{mc_ver}_HD_U_{opti_ver}" / \
+        f"OptiFine_{mc_ver}_HD_U_{opti_ver}.json"
+    created = [p for p in (of_vdir, of_json) if p.exists()]
+    # установщик мог создать профиль с другим именем — ищем любой новый OptiFine json
+    if not created:
+        cand = list((game_dir / "versions").glob("OptiFine*/*.json")) if (game_dir / "versions").is_dir() else []
+        if cand:
+            created = cand
+    if created:
+        prof_path = Path(created[-1]) if isinstance(created[-1], Path) else None
+        ok(f"OptiFine установлен: {prof_path.parent.name if prof_path else 'профиль создан'}")
+        version_id = prof_path.stem if prof_path else f"OptiFine_{mc_ver}_HD_U_{opti_ver}"
+        finish_version_install(game_dir, mc_ver, version_id)
+        hint("Готово! Выбери эту версию в лаунчере")
+    else:
+        warn("Похоже, установка в окне OptiFine не завершилась (профиль не создан).")
+        if _ask_retry("запустить установщик OptiFine ещё раз"):
+            try:
+                subprocess.run([java_bin, "-jar", str(dest)], check=False)
+            except Exception as e:
+                debug.dbg_exc(e, "setup_optifine/retry")
+            cand = list((game_dir / "versions").glob("OptiFine*/*.json")) \
+                if (game_dir / "versions").is_dir() else []
+            if cand:
+                version_id = cand[-1].stem
+                ok(f"На этот раз профиль создан: {version_id}")
+                finish_version_install(game_dir, mc_ver, version_id)
+                hint("Готово! Выбери эту версию в лаунчере")
+                return True
+        hint("Ручной вариант: запусти установщик сам (java -jar ...) и в поле Folder")
+        hint("вставь путь выше; кнопка Install должна сказать 'installed successfully'.")
+    return True
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  МЕНЮ
+# ═══════════════════════════════════════════════════════════════════
+
+def cmd_fo_autofix():
+    """Диагностика и автопочинка установленной игры (.minecraft)."""
+    info(f"{BOLD}Автофикс Minecraft: диагностика{RESET}")
+    found = choose_minecraft_dir(auto=True)
+    if found is None:
+        err("Папка .minecraft не найдена")
+        hint("Запусти лаунчер или укажи путь вручную (пункт «Показать пути»).")
+        return False
+    game_dir = Path(found)
+    ok(f"Проверяю: {game_dir}")
+    problems = 0
+
+    # 1) launcher_profiles.json
+    lp = game_dir / "launcher_profiles.json"
+    if not lp.exists():
+        warn("Нет launcher_profiles.json — создаю")
+        lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
+        problems += 1
+    else:
+        try:
+            json.loads(lp.read_text(encoding="utf-8"))
+        except Exception:
+            warn("launcher_profiles.json повреждён — пересоздаю (автофикс)")
+            _autofix_remove(lp)
+            lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
+            problems += 1
+
+    # 2) пустые/битые профили версий
+    vdir = game_dir / "versions"
+    if vdir.is_dir():
+        for vd in sorted(vdir.iterdir()):
+            if not vd.is_dir():
+                continue
+            pj = vd / f"{vd.name}.json"
+            if not pj.exists():
+                warn(f"Профиль {vd.name}: нет .json — удаляю пустую папку (автофикс)")
+                _autofix_remove(vd)
+                problems += 1
+                continue
+            try:
+                json.loads(pj.read_text(encoding="utf-8"))
+            except Exception:
+                warn(f"Профиль {vd.name}: .json повреждён — удаляю (лаунчер пересоздаёт)")
+                _autofix_remove(vd)
+                problems += 1
+
+    # 3) битые JAR-файлы в mods/ (HTML-заглушки вместо мода)
+    mods = game_dir / "mods"
+    if mods.is_dir():
+        for jf in sorted(mods.glob("*.jar")):
+            if _autofix_is_html_jar(jf):
+                warn(f"Мод {jf.name} — HTML-заглушка, удаляю (перекачается через `fo`)")
+                _autofix_remove(jf)
+                problems += 1
+            elif jf.stat().st_size == 0:
+                warn(f"Мод {jf.name} пустой, удаляю")
+                _autofix_remove(jf)
+                problems += 1
+
+    # 4) версии без client.jar -> доводим через finish_version_install
+    if vdir.is_dir():
+        for vd in sorted(vdir.iterdir()):
+            pj = vd / f"{vd.name}.json" if vd.is_dir() else None
+            if not pj or not pj.exists():
+                continue
+            try:
+                prof = json.loads(pj.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            inherits = prof.get("inheritsFrom")
+            jar = vd / f"{vd.name}.jar"
+            vanilla_jar = game_dir / "versions" / inherits / f"{inherits}.jar" if inherits else None
+            if inherits and vanilla_jar and not vanilla_jar.exists() and not jar.exists():
+                info(f"Версии {vd.name} не хватает vanilla jar — докачиваю (автофикс)")
+                finish_version_install(game_dir, inherits, vd.name)
+                problems += 1
+
+    if problems:
+        ok(f"Автофикс завершён: исправлено проблем: {problems}")
+    else:
+        ok("Проблем не найдено — игра в порядке")
+    return True
+
+
+def cmd_minecraft():
+    while True:
+        print(f"\n{BOLD}═══════ MINECRAFT ═══════{RESET}")
+        print(f"  {CYAN}1{RESET}) Prism Launcher (Linux)")
+        print(f"  {CYAN}2{RESET}) Legacy Launcher (Portable .jar)")
+        print(f"  {CYAN}3{RESET}) Fabulously Optimized (скачать + распаковать)")
+        print(f"  {CYAN}4{RESET}) OptiFine (скачать + установить)")
+        print(f"  {CYAN}5{RESET}) Показать пути")
+        print(f"  {CYAN}6{RESET}) Установить Java (для OptiFine)")
+        print(f"  {CYAN}7{RESET}) Автофикс игры (проверка + починка ошибок)")
+        print(f"  {CYAN}8{RESET}) Миры → Диск D / ← Диск D (RED OS)")
+        print(f"  {CYAN}9{RESET}) Установить шейдеры (shaderpacks)")
+        print(f"  {CYAN}10{RESET}) Optimized fps (Forge + Luxium, без Oculus)")
+        print(f"  {CYAN}0{RESET}) Назад")
+        try:
+            choice = input(f"{YELLOW}Выбор: {RESET}").strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            return
+        if choice == "1":
+            setup_prism()
+        elif choice == "2":
+            setup_legacy()
+        elif choice == "3":
+            setup_fabulously_optimized()
+        elif choice == "4":
+            setup_optifine()
+        elif choice == "5":
+            from modules.prefix import show_minecraft_paths
+            show_minecraft_paths()
+        elif choice == "6":
+            cmd_install_java()
+        elif choice == "7":
+            cmd_fo_autofix()
+        elif choice == "8":
+            from modules.worlds import cmd_worlds_menu
+            cmd_worlds_menu()
+        elif choice == "9":
+            from modules.shaders import cmd_shaders
+            cmd_shaders()
+        elif choice == "10":
+            setup_optimized_fps()
+        elif choice == "0":
+            return
+        else:
+            warn("Неверный выбор")
