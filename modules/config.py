@@ -342,6 +342,11 @@ EMBEDDIUM_PROJECT_ID = "sk9rgfiA"
 EMBEDDIUM_VERSIONS_API = f"https://api.modrinth.com/v2/project/{EMBEDDIUM_PROJECT_ID}/version"
 EMBEDDIUM_MIN_VERSION = "0.3.31"          # для Luxium 2.8.0-pre-alpha
 EMBEDDIUM_MC_VERSION = "1.20.1"
+# Ожидаемый SHA-1 embeddium-0.3.31+mc1.20.1.jar (проверено живым запросом к
+# api.modrinth.com, version id UTbfe5d1). Используется как offline-pin: если
+# сеть/CDN недоступны, локальный embeddium-jar валидируется по этому хешу —
+# и его можно безопасно закоммитить в репозиторий рядом с Luxium JAR.
+EMBEDDIUM_SHA1_PIN = "bb2fa8f3e493af16af9160d049f96c614a1faf2f"
 
 
 def _ver_tuple(v):
@@ -401,18 +406,23 @@ def embeddium_version_range():
 
 # Зеркала cdn.modrinth.com (в РФ CDN может блокироваться). API modrinth.com
 # при этом остаётся доступен, поэтому проксируем только URL самих файлов.
-MRCDN_PROXIES = [
-    "https://mirror.ileo.dev/",
-    "https://gh-proxy.com/",
-    "https://ghfast.top/",
-    "https://ghproxy.net/",
-]
+# Зеркала cdn.modrinth.com. ВНИМАНИЕ (проверено живыми запросами):
+# gh-прокси (gh-proxy.com / ghfast.top / ghproxy.net) проксируют ТОЛЬКО
+# github.com — на Modrinth CDN они отдают 403/404; mirror.ileo.dev не
+# резолвится. Поэтому список пуст: честнее один раз попробовать прямой
+# URL, чем гонять пользователя по заведомо мёртвым зеркалам. Если
+# появится проверенное рабочее зеркало cdn.modrinth.com — добавь сюда
+# префикс (он оборачивает полный URL, как gh-прокси для GitHub).
+MRCDN_PROXIES = []
 
 
 def modrinth_file_mirrors(url):
     """[(label, url)] для файла с cdn.modrinth.com: зеркала + прямой адрес.
 
-    Прокси-префиксы оборачивают полный URL (как gh-прокси для GitHub).
+    Рабочих публичных зеркал cdn.modrinth.com не существует (см. комментарий
+    к MRCDN_PROXIES), поэтому всегда возвращается только прямой URL. Если
+    CDN блокируется провайдером — единственный надёжный путь: положить jar
+    локально (см. install_embeddium_mod / README).
     Для прочих доменов возвращает [] — подмешивать нечего.
     """
     if "cdn.modrinth.com" not in (url or ""):

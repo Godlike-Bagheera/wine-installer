@@ -18,8 +18,8 @@ from modules.config import (
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
     OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
-    EMBEDDIUM_VERSIONS_API, EMBEDDIUM_MC_VERSION, embeddium_version_range,
-    modrinth_file_mirrors, _ver_tuple,
+    EMBEDDIUM_VERSIONS_API, EMBEDDIUM_MC_VERSION, EMBEDDIUM_SHA1_PIN,
+    embeddium_version_range, modrinth_file_mirrors, _ver_tuple,
 )
 from modules import net
 from modules.download import download_file
@@ -1452,9 +1452,12 @@ def install_embeddium_mod(game_dir):
       2) локальный jar ЛЮБОГО имени (embeddium-0.3.31+mc1.20.1.jar,
          Embeddium.jar, ...) в корне репо рядом с wine.py или в кэше WINE_DIR
          — офлайн, без сети;
-      3) Modrinth files API: версия фильтруется по versionRange из mods.toml
+      3) Modrinth API: версия фильтруется по versionRange из mods.toml
          Luxium (embeddium_version_range()) + game_versions 1.20.1 + sha1;
-         скачивание файла идёт через зеркала MRCDN_PROXIES, прямой URL — последним.
+         скачивание — прямой URL cdn.modrinth.com (рабочих публичных зеркал
+         CDN не существует, см. MRCDN_PROXIES в config.py).
+    Локальный jar из корня репозитория дополнительно сверяется с
+    EMBEDDIUM_SHA1_PIN — закоммиченный файл нельзя подменить молча.
     При неудаче — честный False + подсказка, куда положить jar.
     """
     mods_dir = Path(game_dir) / "mods"
@@ -1465,13 +1468,22 @@ def install_embeddium_mod(game_dir):
             ok(f"Embeddium уже установлен: {f.name}")
             return True
 
-    # 1. Локальный jar любого имени — полный офлайн (главный путь для РФ)
+    # 1. Локальный jar ЛЮБОГО имени — полный офлайн (главный путь для РФ).
+    #    Файл из корня репозитория (embeddium-*-mc1.20.1.jar закоммичен там)
+    #    валидируется по EMBEDDIUM_SHA1_PIN; битая/чужая копия из REPO_ROOT
+    #    отвергается с понятным warn, и установка продолжается через сеть.
     for cand in _local_mod_jars("embeddium"):
+        if cand.parent == REPO_ROOT and EMBEDDIUM_SHA1_PIN \
+                and not verify_sha1(cand, EMBEDDIUM_SHA1_PIN)[0]:
+            warn(f"Локальный {cand.name} не совпадает с ожидаемым SHA-1 "
+                 "(битая копия из git или другая версия) — пробую скачать")
+            continue
         shutil.copy2(cand, mods_dir / cand.name)
         ok(f"Embeddium из локального файла: {cand.name}")
         return True
 
-    # 2. Modrinth API (сам api.modrinth.com обычно доступен; качаем через зеркала)
+    # 2. Modrinth API (сам api.modrinth.com обычно доступен даже когда
+    #    cdn.modrinth.com блокируется — тогда сюда не доходит, см. шаг 1)
     lo, hi = embeddium_version_range()
     versions = []
     try:
@@ -1516,6 +1528,10 @@ def install_embeddium_mod(game_dir):
         if not mirrors:
             continue
         if dest.exists() and sha1 and not verify_sha1(dest, sha1)[0]:
+            _autofix_remove(dest)
+        elif dest.exists() and not zipfile.is_zipfile(dest):
+            # битый кэш без sha1 (например, HTML-заглушка прокси) — иначе
+            # download_file сочтёт его «уже скачанным» и цикл не сойдётся
             _autofix_remove(dest)
         if not (dest.exists() or download_file(mirrors, dest,
                                                f"Embeddium ({filename})",
@@ -1772,10 +1788,17 @@ def setup_optimized_fps():
     version_id = install_forge_profile(game_dir, mc_version, forge_build)
     if not version_id:
         return False
-    install_luxium_mod(game_dir)
-    # Embeddium — mandatory-зависимость Luxium (mods.toml): без неё игра не
-    # стартует. Качаем через зеркала Modrinth CDN либо берём локальный jar.
-    install_embeddium_mod(game_dir)
+    if not install_luxium_mod(game_dir):
+        err("Luxium не установлен — шейдер-рендер работать не будет")
+        return False
+    # Embeddium — mandatory-зависимость Luxium (mods.toml: versionRange
+    # "[0.3.31,0.4)", mandatory=true): без неё Forge крашит игру на старте,
+    # поэтому ставим строго после Luxium и при неудаче прерываем установку.
+    if not install_embeddium_mod(game_dir):
+        err("Embeddium не установлен — Luxium без него крашит игру")
+        hint("Офлайн-фикс: положи embeddium-0.3.31+mc1.20.1.jar в корень "
+             "репозитория рядом с wine.py и повтори `ofps`")
+        return False
     info("Доводим установку версии до конца (vanilla jar + профиль)...")
     finish_version_install(game_dir, mc_version, version_id)
     ok(f"Готово! Версия {version_id} появится в лаунчере")
