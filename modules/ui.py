@@ -148,11 +148,13 @@ def check_all_commands():
 
     Сверка по данным, а не по исходнику process_input (антипаттерн с
     inspect.getsource убран): каждая ожидаемая команда должна быть ключом
-    одного из двух реестров.
+    одного из двух реестров. Команды выхода (EXIT_COMMANDS) обрабатываются
+    process_input до разбора реестра — в реестре их нет, но они не «потеряны».
     """
     try:
         missing = [c for c in EXPECTED_COMMANDS
-                   if c not in COMMAND_REGISTRY and c not in ARGS_COMMANDS]
+                   if c not in COMMAND_REGISTRY and c not in ARGS_COMMANDS
+                   and c not in EXIT_COMMANDS]
         if missing:
             warn(f"Потеряны команды: {missing}")
         else:
