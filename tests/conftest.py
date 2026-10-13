@@ -60,52 +60,30 @@ def _discover_scripts():
 def pytest_collect_file(file_path, parent):
     """Отключает сбор standalone-скриптов стандартным Python-сборщиком.
 
-    Хук firstresult: возвращаем Collection — наш скрипт собран как узел,
-    который при expand ничего не даёт (файл НЕ импортируется; импорт =
-    выполнение скрипта + sys.exit -> INTERNALERROR на стадии collection).
-    Для остальных файлов возвращаем None — поведение по умолчанию задаёт
-    core-хук. Работает и для `pytest`, и для `pytest tests/`, и для явного
+    Возвращаем КОЛЛЕКТОР (_NoCollect) с нулём детей, а НЕ Item-заглушку:
+    Item — листовый узел, и после его возврата pytest считает файл собранным,
+    но часть версий pytest всё равно допускает повторный импорт test_*.py
+    обычным python-плагингом. Импорт standalone-скрипта = выполнение кода
+    верхнего уровня в процессе pytest (чужой HOME, остатки ~/.minecraft от
+    предыдущих прогонов -> ложные FAIL и ошибки collection). Collector же
+    раскрывается через collect() -> [], и сам файл НИКОГДА не импортируется.
+    Работает и для `pytest`, и для `pytest tests/`, и для явного
     `pytest tests/test_x.py`: initpath-аргументы тоже проходят через этот
-    хук. Реальный запуск скриптов делает wrapper test_standalone_scripts.
-
-    Именно pytest_collect_file, а НЕ pytest_pycollect_makemodule: в
-    pytest 9.x модули отдаются плагином из site-packages (makemodule),
-    который обходится мимо conftest-хука makemodule, и его Module-ноды
-    подавляют pytest_collect_file на уровне Package. pytest_collect_file
-    вызывается для каждого файла до создания любого модульного узла,
-    поэтому перехватывает сбор надёжно.
+    хук. Реальный запуск скриптов делает wrapper test_standalone_scripts
+    отдельными subprocess'ами со свежим fake-HOME.
     """
     path = Path(str(file_path))
     if path.parent == TESTS_DIR and path.name.startswith("test_") \
             and path.suffix == ".py":
-        return _ScriptPlaceholder.from_parent(parent, path=path)
+        return _NoCollect.from_parent(parent, path=path, name=path.name)
     return None
 
 
-class _ScriptPlaceholder(pytest.Item):
-    """Заглушка сбора: не импортирует standalone-скрипт, детей не имеет.
+class _NoCollect(pytest.Collector):
+    """Collector-заглушка: собирает 0 детей, standalone-скрипт не импортируется."""
 
-    Это Item (а не Collector): узлы-Collector'ы без детей pytest вырезает
-    из дерева сборки ещё до отчёта, и `pytest tests/` показывал бы
-    "no tests collected" вместо 0 items с ошибкой. Запускать сам скрипт
-    он не должен (импорт = sys.exit внутри процесса pytest); запуск
-    делает wrapper test_standalone_scripts.
-    """
-
-    def __init__(self, *, name=None, path=None, parent=None, **kwargs):
-        if name is None:
-            name = Path(str(path)).name
-        super().__init__(name=name, path=path, parent=parent, **kwargs)
-
-    def runtest(self):
-        # Реального выполнения здесь нет: скрипт гоняет test_standalone_scripts.
-        pass
-
-    def repr_failure(self, excinfo):
-        return "standalone-скрипт запускается через test_standalone_scripts"
-
-    def reportinfo(self):
-        return self.path, None, self.path.name
+    def collect(self):
+        return []
 
 
 @pytest.mark.parametrize("script_path", _discover_scripts())
