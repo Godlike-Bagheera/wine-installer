@@ -19,6 +19,7 @@ os.environ["WI_FAKE_HOME"] = "1"
 
 from modules.download import _looks_binary, download_file          # noqa: E402
 from modules.hash_utils import verify_sha1, verify_sha512          # noqa: E402
+import modules.config as cfg                                       # noqa: E402
 from modules.config import make_github_mirrors                     # noqa: E402
 import modules.minecraft as mc                                     # noqa: E402
 
@@ -61,15 +62,36 @@ m = make_github_mirrors("https://api.github.com/repos/x/releases")
 check("для API нет зеркал-прокси", m == [])
 m2_url = "https://github.com/a/b/releases/download/v1/f.zip"
 m2 = make_github_mirrors(m2_url)
-# Актуальный список рабочих зеркал (см. _GH_PROXIES в modules/config.py):
+
+
+def _expected_proxies():
+    """Ожидаемый список зеркал — из самого источника истины, без хардкода.
+
+    Сначала актуальный API gh_proxies() (учитывает overrides из
+    settings.json); если его нет (старый код до ротации прокси) — модульный
+    список _GH_PROXIES; в самом крайнем случае — легаси-тройка, которая
+    жёстко зашита в старом make_github_mirrors. Тест не устаревает при
+    добавлении/удалении зеркал и не падает ImportError на старом коде.
+    """
+    gp = getattr(cfg, "gh_proxies", None)
+    if callable(gp):
+        return gp()
+    ghp = getattr(cfg, "_GH_PROXIES", None)
+    if isinstance(ghp, list) and ghp:
+        return list(ghp)
+    return [("ghfast.top", "https://ghfast.top/"),
+            ("ghproxy.net", "https://ghproxy.net/"),
+            ("gh-proxy.com", "https://gh-proxy.com/")]
+
+
+# Актуальные рабочие зеркала для РФ (см. _GH_PROXIES в modules/config.py):
 # ghfast.top / ghproxy.net / gh.llkk.cc — проверены живыми запросами;
-# gh-proxy.com оставлен как резерв (403 на релиз-ассеты). Тест сверяется с
-# самим списком прокси, а не с хардкодом, чтобы не устаревать при ротации.
-from modules.config import gh_proxies
-proxies = gh_proxies()
+# gh-proxy.com оставлен как резерв (403 на релиз-ассеты).
+proxies = _expected_proxies()
 check(
     "для release-ассета зеркала есть",
-    len(m2) == len(proxies)
+    len(proxies) > 0
+    and len(m2) == len(proxies)
     and [n for n, _ in m2] == [n for n, _ in proxies]
     and all(u == pfx + m2_url for (n, u), (_, pfx) in zip(m2, proxies)),
 )
