@@ -7,6 +7,7 @@ import zipfile
 import subprocess
 import urllib.request
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from modules import debug
 from modules.colors import ok, info, warn, err, hint, CYAN, YELLOW, MAGENTA, BOLD, RESET
@@ -22,7 +23,7 @@ from modules.config import (
     embeddium_version_range, modrinth_file_mirrors, _ver_tuple,
     FO_1201_PIN_TAG, FO_1201_MC_VERSION, FO_1201_MRPACK_URL,
     FO_OFFICIAL_TAG, FO_OFFICIAL_MRPACK_URL, FO_MRPACK_OWNER, FO_MRPACK_REPO,
-    find_local_mrpack,
+    find_local_mrpack, fo_mrpack_mirrors,
     SODIUM_VERSIONS_API, SODIUM_PINNED_VERSION, SODIUM_MC_VERSION,
     luxium_supports_fabric, luxium_fabric_dep,
 )
@@ -927,23 +928,21 @@ def _fo_fixed_release():
     Ванильный FO v5.2.8 плохо настроен под Luxium: обновлены Fabric loader
     и все моды, удалены Controlify и Iris Shaders (шейдеры рендерит сам
     Luxium). Готовый .mrpack экспортирован из Modrinth в GitHub-релизы этого
-    репозитория; порядок источников:
-      1) локальный *.mrpack в корне репо / кэше (полный офлайн);
-      2) GitHub API релизов нашего репозитория (ассет *.mrpack);
-      3) известная прямая ссылка FO_1201_MRPACK_URL (API недоступен).
+    репозитория — он и есть ОСНОВНОЙ источник (файл не закоммичен в git:
+    выкладываешь починку один раз в релиз, пользователи получают её через
+    `fo` автоматически, при этом скачивание идёт через gh-прокси — работает
+    даже когда GitHub глючит). Локальный *.mrpack (корень репо / кэш) —
+    только офлайн-переопределение для продвинутых, не обязательность.
+    Порядок источников (файл в git НЕ нужен — это только офлайн-кэш):
+      1) GitHub API релизов нашего репозитория (ассет *.mrpack) — свежий;
+      2) известная прямая ссылка FO_1201_MRPACK_URL (API недоступен),
+         скачивание через gh-прокси (fo_mrpack_mirrors);
+      3) локальный *.mrpack (корень репо / WINE_DIR) — офлайн-переопределение,
+         используется когда сеть не отдала манифест релиза.
     Возвращает dict в формате _pick_fo_release() или None.
     """
     tag = (FO_1201_PIN_TAG or "").strip() or "fo-5.2.8-fixed"
     ver_no = re.sub(r"^[^\d]*", "", tag) or "5.2.8"   # 'v5.2.8'/'fo-5.2.8-fixed' -> '5.2.8'
-    local = find_local_mrpack()
-    if local is not None:
-        mc_v = _mrpack_version_from_manifest(local) or FO_1201_MC_VERSION
-        return {"tag": tag, "version": ver_no,
-                "mc_versions": [mc_v],
-                "mrpack_url": None, "local_mrpack": str(local),
-                "mrpack_name": local.name,
-                "zip_url": None, "zip_name": None,
-                "size": local.stat().st_size}
     api = (f"https://api.github.com/repos/{FO_MRPACK_OWNER}/"
            f"{FO_MRPACK_REPO}/releases")
     try:
@@ -971,6 +970,36 @@ def _fo_fixed_release():
     if not name.endswith(".mrpack"):
         name = f"Fabulously.Optimized-{ver_no}-fixed.mrpack"
         url = url.rstrip("/") + "/" + name
+    local = find_local_mrpack()
+    if local is None and EMBEDDIUM_SHA1_PIN:
+        # Вниманию владельца репозитория: embeddium*.jar нужен ТОЛЬКО запасному
+        # Forge-пути `ofps` (Embeddium — mandatory-зависимость Luxium в mods.toml).
+        # В Fabric-пути `fo` его ставить НЕЛЬЗЯ: FO содержит Sodium, а Embeddium —
+        # форк Sodium, два рендер-бэкенда конфликтуют. Локальный embeddium*.jar в
+        # корне/кэше — офлайн-кэш для `ofps`; на выбор mrpack он не влияет.
+        emb_home = next((p for p in (REPO_ROOT, WINE_DIR)
+                         if p.is_dir() and any(p.glob("embeddium*.jar"))), None)
+        if emb_home is not None:
+            warn(f"Внимание: в {emb_home} лежит embeddium*.jar — это офлайн-кэш "
+                 "для Forge-установки (`ofps`). Для Fabric-пути `fo` он не "
+                 "нужен; файл можно удалить (см. .gitignore).")
+    if local is not None:
+        # Сеть не отдала манифест релиза, но есть локальный файл: сверяем MC
+        # по его modrinth.index.json — чужой пак (другая версия) не берём.
+        mc_v = _mrpack_version_from_manifest(local)
+        if mc_v and mc_v != FO_1201_MC_VERSION:
+            warn(f"Локальный .mrpack {local.name} — под MC {mc_v}, "
+                 f"а нужен {FO_1201_MC_VERSION}; игнорирую его")
+            local = None
+    if local is not None:
+        # Офлайн-переопределение: ставим локальный файл; mrpack_url — запас,
+        # если локальный окажется битым (проверка в setup_fabulously_optimized).
+        return {"tag": tag, "version": ver_no,
+                "mc_versions": [FO_1201_MC_VERSION],
+                "mrpack_url": url, "mrpack_name": name,
+                "local_mrpack": str(local),
+                "zip_url": None, "zip_name": None,
+                "size": local.stat().st_size}
     return {"tag": tag, "version": ver_no,
             "mc_versions": [FO_1201_MC_VERSION],
             "mrpack_url": url, "mrpack_name": name,
@@ -1145,13 +1174,18 @@ def _finish_fo_luxium(game_dir):
     Приоритетный модпак для Luxium 2.8.4+ (мод получил поддержку Fabric на
     1.20.1). Неудача не отменяет установку FO: предупреждаем и предлагаем
     запасной путь — `ofps` (Forge-вариант с Embeddium).
+    Порядок поиска JAR: локальный файл (корень репо/кэш) -> скачивание с
+    нашего GitHub-релиза через gh-прокси; отсутствие файла в git — норма,
+    а не ошибка (см. .gitignore).
     """
-    if not luxium_supports_fabric():
-        warn("Локальный Luxium JAR без fabric.mod.json — шейдер-мод не "
-             "подложен; обнови 'Luxium*.jar' в корне репозитория "
-             "(2.8.4-pre-alpha и новее умеют Fabric)")
-        return False
+    local_meta = luxium_supports_fabric()
+    if not local_meta:
+        info("Локальный Luxium JAR не найден — пробую скачать с GitHub-зеркала")
     if not install_luxium_fabric_mod(game_dir):
+        if local_meta:
+            warn("Локальный Luxium JAR без fabric.mod.json — шейдер-мод не "
+                 "подложен; обнови 'Luxium*.jar' рядом с wine.py или в "
+                 "~/wine-portable/ (2.8.4-pre-alpha и новее умеют Fabric)")
         hint("Запасной вариант: команда `ofps` (Optimized fps, Forge 1.20.1, без Oculus)")
         return False
     # Sodium — обязательная зависимость Luxium по fabric.mod.json; FO v5.2.8
@@ -1206,7 +1240,7 @@ def setup_fabulously_optimized():
     if not java_bin:
         info("Java не найдена — использую установку БЕЗ Java (meta.fabricmc.net)")
 
-    # ═══ Путь 0: полный офлайн — .mrpack лежит в репозитории (рядом с wine.py) ═══
+    # ═══ Путь 0: офлайн-переопределение — локальный .mrpack (корень репо/кэш) ═══
     if local_pack:
         ok(f"Локальный .mrpack найден: {local_pack}")
         if _validate_mrpack(local_pack):
@@ -1217,16 +1251,21 @@ def setup_fabulously_optimized():
         warn("Локальный .mrpack повреждён — автофикс: качаю из интернета")
 
     # ═══ Путь 1: основной — .mrpack (починенный релиз или официальный FO) ═══
+    url = rel.get("mrpack_url")
+    if not url:
+        err("Нет ни рабочего .mrpack, ни ссылки на него")
+        return False
     dest = WINE_DIR / rel["mrpack_name"]
     _autofix_clean_file(dest, min_bytes=10 * 1024)
     if dest.exists() and not _validate_mrpack(dest):
         warn("Кэш .mrpack повреждён — автофикс: перекачиваю")
         _autofix_remove(dest)
     mrpack_ok = False
-    url = rel.get("mrpack_url")
-    if url and (dest.exists() or download_file(
-            [("GitHub", url)] + make_github_mirrors(url),
-            dest, "Fabulously Optimized (.mrpack)", min_size_mb=0)):
+    # fo_mrpack_mirrors: gh-прокси первыми (GitHub/CDN нестабильны в РФ),
+    # прямой адрес — последняя попытка; WI_FO_MRPACK_MIRRORS даёт свои зеркала.
+    if dest.exists() or download_file(
+            fo_mrpack_mirrors(url),
+            dest, "Fabulously Optimized (.mrpack)", min_size_mb=0):
         if _validate_mrpack(dest):
             mrpack_ok = True
         else:
@@ -1252,8 +1291,7 @@ def setup_fabulously_optimized():
         odest = WINE_DIR / rel["mrpack_name"]
         _autofix_clean_file(odest, min_bytes=10 * 1024)
         if ((odest.exists() or download_file(
-                    [("GitHub (официально)", rel["mrpack_url"])]
-                    + make_github_mirrors(rel["mrpack_url"]),
+                    fo_mrpack_mirrors(rel["mrpack_url"]),
                     odest, "Fabulously Optimized (официальный .mrpack)", min_size_mb=0))
                 and _validate_mrpack(odest)):
             ok(f".mrpack скачан и проверен: {odest}")
@@ -1266,12 +1304,12 @@ def setup_fabulously_optimized():
     if not rel.get("zip_url"):
         err("Не удалось скачать .mrpack, а zip-ассета в релизе нет")
         hint("Положи починенный .mrpack в корень репозитория (рядом с wine.py) "
-             "и повтори `fo` — установка пройдёт офлайн")
+             "или в ~/wine-portable/ и повтори `fo` — установка пройдёт офлайн")
         return False
     warn("Основной .mrpack недоступен — автофикс: ставлю из официального zip релиза")
     zpath = WINE_DIR / rel["zip_name"]
     _autofix_clean_file(zpath, min_bytes=10 * 1024)
-    mirrors = [("GitHub (официально)", rel["zip_url"])] + make_github_mirrors(rel["zip_url"])
+    mirrors = fo_mrpack_mirrors(rel["zip_url"])
     if not (zpath.exists() and zipfile.is_zipfile(zpath)) and \
             not (download_file(mirrors, zpath, "Fabulously Optimized (.zip)", min_size_mb=0)
                  and zipfile.is_zipfile(zpath)):
@@ -1553,12 +1591,34 @@ def _luxium_local_jars():
     return found
 
 
+def _luxium_github_fallbacks():
+    """Luxium JAR через наш GitHub-релиз (тот же ассет, что и mrpack).
+
+    Официальный источник Luxium — CurseForge, который в РФ работает через
+    раз; поэтому держим зеркало: dual-loader JAR 2.8.4 прикреплён к нашему
+    релизу `fo-5.2.8-fixed` (Godlike-Bagheera/wine-installer), скачивается
+    через gh-прокси (fo_mrpack_mirrors). Имя переопределяется через
+    WI_LUXIUM_JAR_NAME. Возвращает [(label, url)] (может быть пустым).
+    """
+    jar_name = os.environ.get("WI_LUXIUM_JAR_NAME", "").strip()
+    if not jar_name:
+        # дефолт — имя локального JAR в репо, иначе типовое для 2.8.4
+        local = _luxium_local_jars()
+        jar_name = local[0].name if local else \
+            "Luxium Let there be light-2.8.4-pre-alpha forge-fabric.jar"
+    base = f"https://github.com/{FO_MRPACK_OWNER}/{FO_MRPACK_REPO}/releases/"
+    tag = (FO_1201_PIN_TAG or "").strip() or "fo-5.2.8-fixed"
+    return fo_mrpack_mirrors(base + f"download/{tag}/{urllib.parse.quote(jar_name)}")
+
+
 def install_luxium_fabric_mod(game_dir):
-    """Luxium 2.8.4+ (dual-loader Forge/Fabric JAR из корня репо) -> mods/ для FO.
+    """Luxium 2.8.4+ (dual-loader Forge/Fabric JAR) -> mods/ для FO.
 
     Порядок: 1) уже стоит в mods/; 2) локальный JAR с fabric.mod.json внутри
-    (офлайн, без сети); 3) старый forge-only JAR — не подходит для Fabric,
-    предупреждаем и предлагаем `ofps`. Возвращает True/False.
+    (корень репо / кэш — офлайн); 3) скачивание с нашего GitHub-релиза через
+    gh-прокси (CurseForge в РФ работает через раз — не единственный путь).
+    Старый forge-only JAR для Fabric не подходит — предупреждаем и предлагаем
+    `ofps`. Возвращает True/False.
     """
     mods_dir = Path(game_dir) / "mods"
     mods_dir.mkdir(parents=True, exist_ok=True)
@@ -1566,6 +1626,7 @@ def install_luxium_fabric_mod(game_dir):
         if "luxium" in f.name.lower() or "luxia" in f.name.lower():
             ok(f"Luxium уже установлен: {f.name}")
             return True
+    saw_forge_only = False
     for cand in _luxium_local_jars():
         try:
             with zipfile.ZipFile(cand) as z:
@@ -1577,9 +1638,34 @@ def install_luxium_fabric_mod(game_dir):
             shutil.copy2(cand, mods_dir / cand.name)
             ok(f"Luxium (Fabric) из локального файла: {cand.name}")
             return True
-    warn("Локальный Luxium JAR без fabric.mod.json (forge-only) — "
-         "для Fabulously Optimized он не подойдёт; используй команду `ofps` "
-         "(Forge 1.20.1) или обнови файл Luxium*.jar в корне репозитория")
+        saw_forge_only = True
+    # локального dual-JAR нет (или он forge-only) — пробуем скачать с нашего
+    # GitHub-релиза (через gh-прокси), а не только полагаться на CurseForge
+    WINE_DIR.mkdir(parents=True, exist_ok=True)
+    for name, url in _luxium_github_fallbacks():
+        dest = WINE_DIR / url.rsplit("/", 1)[-1]
+        _autofix_clean_file(dest, min_bytes=10 * 1024)
+        if not (dest.exists() or download_file([(name, url)], dest,
+                                               f"Luxium ({name})", min_size_mb=0)):
+            continue
+        try:
+            with zipfile.ZipFile(dest) as z:
+                has_fabric = "fabric.mod.json" in z.namelist()
+        except Exception as e:
+            debug.dbg_exc(e, "luxium/github_dl")
+            continue
+        if has_fabric:
+            shutil.copy2(dest, mods_dir / dest.name)
+            ok(f"Luxium (Fabric) скачан с GitHub-зеркала: {dest.name}")
+            return True
+    if saw_forge_only:
+        warn("Локальный Luxium JAR без fabric.mod.json (forge-only) — "
+             "для Fabulously Optimized он не подойдёт; используй команду `ofps` "
+             "(Forge 1.20.1) или обнови файл Luxium*.jar в корне репозитория")
+    else:
+        warn("Luxium (Fabric) не найден локально и не скачался с GitHub-зеркала — "
+             f"положи dual-loader Luxium*.jar в {REPO_ROOT} или {WINE_DIR} "
+             "и повтори `fo`")
     return False
 
 
@@ -1783,6 +1869,30 @@ def install_embeddium_mod(game_dir):
         shutil.copy2(cand, mods_dir / cand.name)
         ok(f"Embeddium из локального файла: {cand.name}")
         return True
+
+    # 1b. Наш GitHub-релиз через gh-прокси: embeddium закоммичен в релиз
+    # fo-5.2.8-fixed — надёжный путь для РФ, когда cdn.modrinth.com блокируется,
+    # а локального файла в git уже нет (см. .gitignore). Валидация по SHA1-пин.
+    if EMBEDDIUM_SHA1_PIN:
+        WINE_DIR.mkdir(parents=True, exist_ok=True)
+        gh_dest = WINE_DIR / "embeddium-0.3.31+mc1.20.1.jar"
+        _autofix_clean_file(gh_dest, min_bytes=10 * 1024)
+        for name, url in fo_mrpack_mirrors(
+                f"https://github.com/{FO_MRPACK_OWNER}/{FO_MRPACK_REPO}/releases/"
+                f"download/{FO_1201_PIN_TAG or 'fo-5.2.8-fixed'}/"
+                "embeddium-0.3.31%2Bmc1.20.1.jar"):
+            if not (gh_dest.exists() or download_file([(name, url)], gh_dest,
+                                                      f"Embeddium ({name})",
+                                                      min_size_mb=0)):
+                continue
+            if verify_sha1(gh_dest, EMBEDDIUM_SHA1_PIN)[0]:
+                shutil.copy2(gh_dest, mods_dir / gh_dest.name)
+                ok(f"Embeddium с GitHub-зеркала: {gh_dest.name}")
+                return True
+            warn(f"Локальный {gh_dest.name} не совпадает с ожидаемым SHA-1 — "
+                 "пробую скачать")
+            _autofix_remove(gh_dest)
+            break
 
     # 2. Modrinth API (сам api.modrinth.com обычно доступен даже когда
     #    cdn.modrinth.com блокируется — тогда сюда не доходит, см. шаг 1)
