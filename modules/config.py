@@ -14,9 +14,14 @@ from pathlib import Path
 # Прокси-зеркала GitHub (порядок = приоритет).
 # Базовые значения; пользователь может переопределить список зеркал в
 # settings.json без правки кода (см. gh_proxies()).
+# Проверено живыми запросами (окт. 2026): ghfast.top / ghproxy.net /
+# gh.llkk.cc отдают 200; gh-proxy.com отдаёт 403 на release-ассеты — оставлен
+# в конце списка как резерв (пользователь может переопределить через
+# settings.json "gh_proxies").
 _GH_PROXIES = [
     ("ghfast.top",   "https://ghfast.top/"),
     ("ghproxy.net",  "https://ghproxy.net/"),
+    ("gh.llkk.cc",   "https://gh.llkk.cc/"),
     ("gh-proxy.com", "https://gh-proxy.com/"),
 ]
 

@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 os.environ["HOME"] = tempfile.mkdtemp(prefix="fakehome_")
 os.environ["WI_FAKE_HOME"] = "1"
 
-from modules.config import make_github_mirrors   # noqa: E402
+from modules.config import make_github_mirrors, gh_proxies   # noqa: E402
 import modules.shaders as sh                     # noqa: E402
 
 fails = []
@@ -115,7 +115,8 @@ check("api.github.com → пустой список", m_api == [])
 
 m_port = make_github_mirrors(
     "http://github.com:8080/owner/repo/releases/latest/download/x.zip")
-check("URL с портом даёт зеркала", len(m_port) == 3)
+NPROXY = len(gh_proxies())  # актуальное число зеркал (не хардкод)
+check("URL с портом даёт зеркала", len(m_port) == NPROXY)
 check("в зеркалах с портом нет битого 'repo:8080'",
       all(":8080/owner" not in u.replace("github.com:8080", "") and
           "repo:8080" not in u.split("//", 1)[-1].split("/", 2)[0]
@@ -125,16 +126,16 @@ check("зеркало сохраняет исходный URL целиком",
           or "github.com:8080/owner/repo" in u for _, u in m_port))
 
 m_tag = make_github_mirrors("https://github.com/a/b/releases/tag/v1.0")
-check("редирект /releases/tag поддерживает зеркала", len(m_tag) == 3)
+check("редирект /releases/tag поддерживает зеркала", len(m_tag) == NPROXY)
 
 m_short = make_github_mirrors("https://gh.io/ghuser/repo@v1.2.3/file.zip")
-check("сокращённая ghuser/repo@tag/file даёт зеркала", len(m_short) == 3)
+check("сокращённая ghuser/repo@tag/file даёт зеркала", len(m_short) == NPROXY)
 check("сокращённая ссылка разворачивается в canonical releases/download",
       all("/github.com/ghuser/repo/releases/download/v1.2.3/file.zip" in u
           for _, u in m_short))
 
 m_norm = make_github_mirrors("https://github.com/a/b/releases/download/v1/f.zip")
-check("обычный release-ассет по-прежнему даёт 3 зеркала", len(m_norm) == 3)
+check("обычный release-ассет даёт столько же зеркал, сколько в списке", len(m_norm) == NPROXY)
 
 # ── 4. install_mod_from_zip: цель = pick_target_mc, а не versions[0]-mtime ──
 game2 = tmp / "target.minecraft"
