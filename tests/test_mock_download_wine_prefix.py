@@ -32,6 +32,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+
 # fake-HOME ДО импорта config (HOME резолвится на этапе импорта);
 # WI_FAKE_HOME=1 запрещает фолбэк _resolve_home на passwd-дом (/root).
 os.environ["HOME"] = tempfile.mkdtemp(prefix="fakehome_mock_")

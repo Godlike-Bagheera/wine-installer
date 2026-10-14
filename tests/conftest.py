@@ -71,22 +71,47 @@ def _discover_scripts():
 def pytest_collect_file(file_path, parent):
     """Отключает сбор standalone-скриптов стандартным Python-сборщиком.
 
+    ВАЖНО про порядок хуков (почему нельзя полагаться только на свой хук):
+    pytest_collect_file вызывается каскадом всех плагинов; результат
+    плагина-коллектора складывается в список, и если ХОТЬ ОДИН плагин
+    вернул непустой результат, все остальные (включая conftest) НЕ
+    вызываются. Стандартный python-хук возвращает Module для файлов,
+    совпадающих с python_files (test_*.py), поэтому наш хук для них бы
+    просто не запускался — Module импортировал standalone-скрипт прямо в
+    процесс pytest (side-effects, sys.exit, чужой HOME -> INTERNALERROR).
+    Лечится ini-настройкой python_files = conftest.py (см. pyproject.toml):
+    стандартный хук тогда возвращает None для наших скриптов, каскад
+    доходит до нас, и мы отдаём _NoCollect.
+
     Возвращаем КОЛЛЕКТОР (_NoCollect) с нулём детей, а НЕ Item-заглушку:
-    Item — листовый узел, и после его возврата pytest считает файл собранным,
-    но часть версий pytest всё равно допускает повторный импорт test_*.py
-    обычным python-плагингом. Импорт standalone-скрипта = выполнение кода
-    верхнего уровня в процессе pytest (чужой HOME, остатки ~/.minecraft от
-    предыдущих прогонов -> ложные FAIL и ошибки collection). Collector же
-    раскрывается через collect() -> [], и сам файл НИКОГДА не импортируется.
-    Работает и для `pytest`, и для `pytest tests/`, и для явного
-    `pytest tests/test_x.py`: initpath-аргументы тоже проходят через этот
-    хук. Реальный запуск скриптов делает wrapper test_standalone_scripts
-    отдельными subprocess'ами со свежим fake-HOME.
+    Collector раскрывается через collect() -> [], и сам файл НИКОГДА не
+    импортируется. Работает и для `pytest`, и для `pytest tests/`, и для
+    явного `pytest tests/test_x.py`. Реальный запуск скриптов делает
+    wrapper test_standalone_scripts отдельными subprocess'ами со свежим
+    fake-HOME.
     """
     path = Path(str(file_path))
     if path.parent == TESTS_DIR and path.name.startswith("test_") \
             and path.suffix == ".py":
         return _NoCollect.from_parent(parent, path=path, name=path.name)
+    return None
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pycollect_makemodule(module_path, parent):
+    """Явный запуск `pytest tests/test_x.py` — не импорт скрипта, а wrapper-тест.
+
+    Для initpath-файлов стандартный python-хук НЕ проверяет python_files и
+    создал бы Module: импорт standalone-скрипта в процесс pytest = выполнение
+    кода верхнего уровня (чужой HOME, sys.exit -> INTERNALERROR). Хук
+    firstresult: без tryfirst победил бы встроенный плагин. Вместо Module
+    возвращаем _ScriptWrapper — один тест, который гоняет ИМЕННО этот скрипт
+    subprocess'ом со свежим fake-HOME (как test_standalone_scripts).
+    """
+    path = Path(str(module_path))
+    if path.parent == TESTS_DIR and path.name.startswith("test_") \
+            and path.suffix == ".py":
+        return _ScriptWrapper.from_parent(parent, path=path, name=path.name)
     return None
 
 
@@ -97,15 +122,20 @@ class _NoCollect(pytest.Collector):
         return []
 
 
-@pytest.mark.parametrize("script_path", _discover_scripts())
-def test_standalone_scripts(script_path):
-    """Каждый tests/test_*.py выполняется как отдельный скрипт.
+class _ScriptWrapper(pytest.Collector):
+    """Коллектор одного файла: отдаёт единственный Item, запускающий скрипт."""
 
-    Изоляция: каждому скрипту выдаётся СВОЯ свежая temp-папка в качестве
-    HOME (фолбэка на /root нет благодаря WI_FAKE_HOME=1) — прогоны
-    полностью независимы и повторяемы, остатки ~/.minecraft от предыдущих
-    запусков не влияют на результат. Папка удаляется после прогона.
-    """
+    def collect(self):
+        return [_RunScriptItem.from_parent(self, name=self.path.name,
+                                           script=str(self.path))]
+
+
+def _run_script_subprocess(script_path):
+    """Выполняет standalone-скрипт отдельным процессом со свежим fake-HOME.
+
+    Возвращает (код возврата, вывод). Тот же механизм изоляции, что у
+    test_standalone_scripts: свой temp-HOME на прогон, WI_FAKE_HOME=1
+    запрещает фолбэк config на passwd-дом, папка удаляется после."""
     env = dict(os.environ)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     fake_home = tempfile.mkdtemp(prefix="fakehome_pytest_")
@@ -118,7 +148,48 @@ def test_standalone_scripts(script_path):
         )
     finally:
         shutil.rmtree(fake_home, ignore_errors=True)
-    output = (proc.stdout or "") + (proc.stderr or "")
-    if proc.returncode != 0:
-        pytest.fail(f"{Path(script_path).name}: код возврата {proc.returncode}\n"
+    return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+
+
+class _RunScriptItem(pytest.Item):
+    """Item: запуск скрипта subprocess'ом; код возврата -> успех/провал."""
+
+    def __init__(self, *args, script, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.script = script
+
+    def runtest(self):
+        code, output = _run_script_subprocess(self.script)
+        if code != 0:
+            raise ScriptFailed(self.script, code, output)
+
+    def reportinfo(self):
+        return self.path, None, f"standalone {Path(self.script).name}"
+
+
+class ScriptFailed(Exception):
+    """Провал standalone-скрипта; repr_truncated даёт читаемый репорт."""
+
+    def __init__(self, script, code, output):
+        self.script, self.code, self.output = script, code, output
+
+    def __repr__(self):
+        return f"{Path(self.script).name}: код возврата {self.code}"
+
+    def _to_repr_failure(self):
+        return self.__repr__() + "\n--- вывод скрипта ---\n" + self.output
+
+
+@pytest.mark.parametrize("script_path", _discover_scripts())
+def test_standalone_scripts(script_path):
+    """Каждый tests/test_*.py выполняется как отдельный скрипт.
+
+    Изоляция: каждому скрипту выдаётся СВОЯ свежая temp-папка в качестве
+    HOME (фолбэка на /root нет благодаря WI_FAKE_HOME=1) — прогоны
+    полностью независимы и повторяемы, остатки ~/.minecraft от предыдущих
+    запусков не влияют на результат. Папка удаляется после прогона.
+    """
+    code, output = _run_script_subprocess(script_path)
+    if code != 0:
+        pytest.fail(f"{Path(script_path).name}: код возврата {code}\n"
                     f"--- вывод скрипта ---\n{output}")

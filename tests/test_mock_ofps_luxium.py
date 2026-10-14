@@ -22,6 +22,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+
 os.environ["HOME"] = tempfile.mkdtemp(prefix="fakehome_ofps_")
 os.environ["WI_FAKE_HOME"] = "1"
 # Без ключа CurseForge API — тест фиксирует поведение «ключа нет»
