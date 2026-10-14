@@ -762,6 +762,9 @@ def unpack_mod_files(manifest, game_dir):
 
 
 def unpack_mrpack_to_game(mrpack_path, game_dir, java_bin="java"):
+    # game_dir может прийти строкой (например, из кэша state.json) — без
+    # нормализации дальше падало `game_dir / path` (TypeError).
+    game_dir = Path(game_dir)
     info(f"{BOLD}Распаковка .mrpack{RESET}")
     try:
         with zipfile.ZipFile(mrpack_path, "r") as z:
@@ -869,36 +872,71 @@ def _fo_pinned_release():
     """FO v5.2.8 — последний релиз Fabulously Optimized для MC 1.20.1.
 
     Luxium 2.8.4-pre-alpha поддерживает Fabric только на 1.20.1, а ветки FO
-    13/14/15 работают лишь на 1.21+, поэтому для модпака FO пиним 1.20.1-ветку
-    (тег переопределяется через WI_FO_VERSION). Возвращает dict в формате
-    _pick_fo_release() или None, если тег не найден/нет .mrpack.
+    13/14/15 работают лишь на 1.21+, поэтому для модпака FO пиним 1.20.1-ветку.
+    ВАЖНО: этот поиск всегда идёт по ОФИЦИАЛЬНОМУ репозиторию FO под тегом
+    FO_OFFICIAL_TAG (v5.2.8) — пользовательский WI_FO_VERSION относится к НАШЕМУ
+    релизу-починке в _fo_fixed_release и сюда подмешиваться не должен (иначе
+    GET /releases/tags/fo-5.2.8-fixed давал бы 404 и запасной путь ломался).
+    Возвращает dict в формате _pick_fo_release() или None, если тег не найден.
     """
-    tag = (FO_1201_PIN_TAG or "").strip() or "v5.2.8"
+    tag = FO_OFFICIAL_TAG or "v5.2.8"
     ver_no = tag.lstrip("v")
     mrpack_name = f"Fabulously.Optimized-{ver_no}.mrpack"
     zip_name = f"Fabulously.Optimized-{ver_no}.zip"
+    # Баг (проверено живым API): v5.2.8 — ДРЕВНИЙ релиз FO, он на 3-й странице
+    # выдачи (репозиторий отдаёт ~270 релизов, новые идут первыми). Поиск только
+    # по ?per_page=100 (page=1) тег не находил и молча скатывался к самому
+    # свежему FO под MC 1.21+ — Luxium Fabric там не работает. Поэтому: сначала
+    # точечный GET /releases/tags/<tag>, затем перебор страниц с ранним выходом
+    # (релизы отсортированы по убыванию даты — если встретили тег МОЛОЖЕ
+    # искомого по семантике, дальше искать бессмысленно).
+    def _rel_dict(r):
+        assets = {a["name"]: a for a in r.get("assets", [])}
+        mrpack = next((a for n, a in assets.items()
+                       if n.endswith(".mrpack")), None)
+        if not mrpack:
+            return None
+        zip_asset = next((a for n, a in assets.items()
+                          if n.endswith(".zip")), None)
+        return {
+            "tag": tag,
+            "version": ver_no,
+            "mc_versions": [FO_1201_MC_VERSION],
+            "mrpack_url": mrpack["browser_download_url"],
+            "mrpack_name": mrpack["name"],
+            "zip_url": zip_asset["browser_download_url"] if zip_asset else None,
+            "zip_name": zip_asset["name"] if zip_asset else None,
+            "size": mrpack.get("size", 0),
+        }
     try:
-        releases = _github_get_json(f"{FO_GITHUB_API}?per_page=100", timeout=30)
-        for r in releases:
-            if r.get("tag_name") != tag:
+        r = _github_get_json(f"{FO_GITHUB_API}/tags/{tag}", timeout=30)
+        if isinstance(r, dict) and r.get("tag_name") == tag:
+            got = _rel_dict(r)
+            if got:
+                return got
+            return None          # тег есть, но .mrpack нет — fallback не нужен
+    except Exception as e:
+        debug.dbg_exc(e, "fo/pinned_tag_api")
+    want = tuple(int(x) for x in re.findall(r"\d+", tag)) or (5, 2, 8)
+    try:
+        for page in range(1, 6):
+            releases = _github_get_json(
+                f"{FO_GITHUB_API}?per_page=100&page={page}", timeout=30)
+            if not isinstance(releases, list) or not releases:
+                break
+            for r in releases:
+                if r.get("tag_name") == tag:
+                    got = _rel_dict(r)
+                    if got:
+                        return got
+                    return None
+                nums = tuple(int(x) for x in re.findall(r"\d+",
+                                                        r.get("tag_name", "")))
+                if nums and nums[:len(want)] > want:
+                    break        # пошли более свежие теги — ниже v5.2.8 нет смысла
+            else:
                 continue
-            assets = {a["name"]: a for a in r.get("assets", [])}
-            mrpack = next((a for n, a in assets.items()
-                           if n.endswith(".mrpack")), None)
-            if not mrpack:
-                return None
-            zip_asset = next((a for n, a in assets.items()
-                              if n.endswith(".zip")), None)
-            return {
-                "tag": tag,
-                "version": ver_no,
-                "mc_versions": [FO_1201_MC_VERSION],
-                "mrpack_url": mrpack["browser_download_url"],
-                "mrpack_name": mrpack["name"],
-                "zip_url": zip_asset["browser_download_url"] if zip_asset else None,
-                "zip_name": zip_asset["name"] if zip_asset else None,
-                "size": mrpack.get("size", 0),
-            }
+            break                # внутренний break -> страницу больше не качаем
     except Exception as e:
         debug.dbg_exc(e, "fo/pinned_api")
     # API недоступен — известные URL ОФИЦИАЛЬНОГО релиза v5.2.8 (детерминированный шаблон)
@@ -968,7 +1006,9 @@ def _fo_fixed_release():
     url = FO_1201_MRPACK_URL
     name = url.rsplit("/", 1)[-1]
     if not name.endswith(".mrpack"):
-        name = f"Fabulously.Optimized-{ver_no}-fixed.mrpack"
+        # «fixed» уже входит в имя тега (fo-5.2.8-fixed) — не удваивать суффикс
+        suffix = "" if "fixed" in tag.lower() else "-fixed"
+        name = f"Fabulously.Optimized-{ver_no}{suffix}.mrpack"
         url = url.rstrip("/") + "/" + name
     local = find_local_mrpack()
     if local is None and EMBEDDIUM_SHA1_PIN:
