@@ -326,9 +326,76 @@ WINE_MONO_MIRRORS = [
 FO_GITHUB_API = "https://api.github.com/repos/Fabulously-Optimized/fabulously-optimized/releases"
 FO_MODRINTH_API = "https://api.modrinth.com/v2/project/fabulously-optimized/version"
 
-# Optimized fps (Forge-модпак оптимизации, аналог FO для Forge) — Modrinth.
-# Ставится без мода Oculus (шейдер-мод на Iris) и с шейдер-модом Luxium
-# (CurseForge, только 1.20.1 Forge) — команда `ofps`.
+# ─────────────────────────────────────────────────────────────
+# Luxium 2.8.4-pre-alpha: dual-loader (Forge + Fabric), MC 1.20.1.
+# Приоритетный модпак — Fabulously Optimized (Fabric, MC 1.20.1): команда
+# `fo` ставит его и подкладывает Luxium (fabric.mod.json внутри JAR).
+# Запасной вариант — Optimized fps (Forge 1.20.1, без Oculus): команда
+# `ofps`, поведение не изменилось.
+# ─────────────────────────────────────────────────────────────
+# ВАЖНО: ванильный FO v5.2.8 плохо работает с Luxium — пришлось чинить
+# модпак вручную (обновлены Fabric loader и все моды, удалены Controlify
+# и Iris Shaders — шейдеры рендерит сам Luxium) и экспортировать готовый
+# .mrpack из Modrinth в GitHub-релизы этого репозитория (Godlike-Bagheera/
+# wine-installer). Поэтому источник по умолчанию — ИСПРАВЛЕННЫЙ mrpack с
+# нашего GitHub; официальный FO v5.2.8 остаётся запасным вариантом.
+# Переопределение: WI_FO_MRPACK_URL — ссылка на свой mrpack; WI_FO_OWNER /
+# WI_FO_REPO — другой репозиторий-источник; WI_FO_VERSION — тег релиза
+# (для официального FO: v5.2.8).
+FO_1201_MC_VERSION = "1.20.1"
+FO_MRPACK_OWNER = os.environ.get("WI_FO_OWNER", "Godlike-Bagheera")
+FO_MRPACK_REPO = os.environ.get("WI_FO_REPO", "wine-installer")
+FO_1201_PIN_TAG = os.environ.get("WI_FO_VERSION", "fo-5.2.8-fixed")
+# Ссылка на фиксированный .mrpack: точный URL или префикс релиза
+# (к нему дописывается имя файла mrpack при скачивании).
+FO_1201_MRPACK_URL = os.environ.get("WI_FO_MRPACK_URL", "").strip() or (
+    f"https://github.com/{FO_MRPACK_OWNER}/{FO_MRPACK_REPO}/releases/"
+    f"download/{FO_1201_PIN_TAG}/")
+# Запасной вариант — оригинальный неремонтированный FO v5.2.8 с официального
+# GitHub (последний релиз FO для 1.20.1; ветки 13/14/15 — только 1.21+).
+FO_OFFICIAL_GITHUB_API = ("https://api.github.com/repos/"
+                          "Fabulously-Optimized/fabulously-optimized/releases")
+FO_OFFICIAL_TAG = "v5.2.8"
+FO_OFFICIAL_MRPACK_URL = (
+    "https://github.com/Fabulously-Optimized/fabulously-optimized/releases/"
+    "download/v5.2.8/Fabulously.Optimized-5.2.8.mrpack")
+
+
+def find_local_mrpack():
+    """Локальный .mrpack починенного FO: корень репо, затем кэш WINE_DIR.
+
+    Файл закоммичен в репозиторий (экспорт из Modrinth) — если он есть,
+    сборка ставится полностью офлайн, без GitHub/Modrinth. Свежие первыми;
+    битые zip-файлы пропускаются. Возвращает Path или None.
+    """
+    for base in (REPO_ROOT, WINE_DIR):
+        try:
+            if not base.is_dir():
+                continue
+            for p in sorted(base.glob("*.mrpack"),
+                            key=lambda p: p.stat().st_mtime, reverse=True):
+                # минимальный порог маленький (минимальный валидный zip ~130
+                # байт): реальный mrpack — десятки МБ, но тестовые/пустые
+                # манифесты тоже должны находиться; мусор отсекает is_zipfile
+                if zipfile.is_zipfile(p) and p.stat().st_size > 100:
+                    return p
+        except Exception:
+            continue
+    return None
+
+
+# fabric.mod.json Luxium (читается из локального JAR): обязательные зависимости.
+LUXIUM_FABRIC_REQUIRED = ["sodium", "fabric-api"]
+# Sodium строго "0.5.13" (см. depends в fabric.mod.json); на Modrinth это
+# версия mc1.20.1-0.5.13-fabric, файл sodium-fabric-0.5.13+mc1.20.1.jar.
+SODIUM_PROJECT_ID = "AANobbMI"
+SODIUM_VERSIONS_API = f"https://api.modrinth.com/v2/project/{SODIUM_PROJECT_ID}/version"
+SODIUM_PINNED_VERSION = "0.5.13"
+SODIUM_MC_VERSION = "1.20.1"
+
+# Optimized fps (Forge-модпак оптимизации, ЗАПАСНОЙ вариант для Luxium) —
+# Modrinth. Ставится без мода Oculus (шейдер-мод на Iris) и с шейдер-модом
+# Luxium (forge-часть dual-JAR) — команда `ofps`.
 OFPS_MODRINTH_API = "https://api.modrinth.com/v2/project/optimized-fps/version"
 # Minecraft-side номер сборки Forge для Luxium (47.x == MC 1.20.1).
 LUXIUM_MC_SIDE = 47
@@ -402,6 +469,54 @@ def embeddium_version_range():
     lo, hi = luxium_required_deps().get("embeddium",
                                         (EMBEDDIUM_MIN_VERSION, "0.4"))
     return lo, hi
+
+
+def _luxium_local_jar_paths():
+    """Локальные .jar Luxium в корне репо (рядом с wine.py), свежие первыми."""
+    out = []
+    try:
+        for p in sorted(REPO_ROOT.glob("*uxi*.jar"),
+                        key=lambda p: p.stat().st_mtime, reverse=True):
+            if zipfile.is_zipfile(p):
+                out.append(p)
+    except Exception:
+        pass
+    return out
+
+
+def luxium_fabric_meta():
+    """fabric.mod.json Luxium 2.8.4+ (dual-loader Forge/Fabric JAR).
+
+    Возвращает dict (depends, id, version...) или None, если ни один локальный
+    JAR не содержит fabric.mod.json (старые forge-only сборки Luxia-Shaders).
+    """
+    for jar in _luxium_local_jar_paths():
+        try:
+            with zipfile.ZipFile(jar) as z:
+                raw = z.read("fabric.mod.json").decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("id"):
+                return data
+        except Exception:
+            continue
+    return None
+
+
+def luxium_supports_fabric():
+    """True, если локальный Luxium JAR умеет Fabric (есть fabric.mod.json)."""
+    meta = luxium_fabric_meta()
+    return bool(meta and meta.get("entrypoints"))
+
+
+def luxium_fabric_dep(mod_id):
+    """Требование Luxium к fabric-моду из fabric.mod.json depends.
+
+    'sodium': '0.5.13' (точная версия), 'fabric-api': '>=0.92.2+1.20.1'.
+    Возвращает строку требования или None.
+    """
+    meta = luxium_fabric_meta() or {}
+    dep = (meta.get("depends") or {}).get(mod_id)
+    return dep if isinstance(dep, str) else None
 
 
 # Зеркала cdn.modrinth.com (в РФ CDN может блокироваться). API modrinth.com

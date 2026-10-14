@@ -20,6 +20,11 @@ from modules.config import (
     OFPS_MODRINTH_API, LUXIUM_MC_SIDE, CF_EDGE_BASES, REPO_ROOT,
     EMBEDDIUM_VERSIONS_API, EMBEDDIUM_MC_VERSION, EMBEDDIUM_SHA1_PIN,
     embeddium_version_range, modrinth_file_mirrors, _ver_tuple,
+    FO_1201_PIN_TAG, FO_1201_MC_VERSION, FO_1201_MRPACK_URL,
+    FO_OFFICIAL_TAG, FO_OFFICIAL_MRPACK_URL, FO_MRPACK_OWNER, FO_MRPACK_REPO,
+    find_local_mrpack,
+    SODIUM_VERSIONS_API, SODIUM_PINNED_VERSION, SODIUM_MC_VERSION,
+    luxium_supports_fabric, luxium_fabric_dep,
 )
 from modules import net
 from modules.download import download_file
@@ -859,14 +864,143 @@ def _fo_is_release(tag, name=""):
     return not re.search(r"alpha|beta|rc\d|[_\-.]rc|dev|nightly|snapshot|pre", s)
 
 
-def _pick_fo_release():
-    """Ищет последний RELEASE Fabulously Optimized на официальном GitHub.
+def _fo_pinned_release():
+    """FO v5.2.8 — последний релиз Fabulously Optimized для MC 1.20.1.
 
-    Возвращает dict: tag, version, mrpack_url, mrpack_name, zip_url, zip_name, size.
+    Luxium 2.8.4-pre-alpha поддерживает Fabric только на 1.20.1, а ветки FO
+    13/14/15 работают лишь на 1.21+, поэтому для модпака FO пиним 1.20.1-ветку
+    (тег переопределяется через WI_FO_VERSION). Возвращает dict в формате
+    _pick_fo_release() или None, если тег не найден/нет .mrpack.
+    """
+    tag = (FO_1201_PIN_TAG or "").strip() or "v5.2.8"
+    ver_no = tag.lstrip("v")
+    mrpack_name = f"Fabulously.Optimized-{ver_no}.mrpack"
+    zip_name = f"Fabulously.Optimized-{ver_no}.zip"
+    try:
+        releases = _github_get_json(f"{FO_GITHUB_API}?per_page=100", timeout=30)
+        for r in releases:
+            if r.get("tag_name") != tag:
+                continue
+            assets = {a["name"]: a for a in r.get("assets", [])}
+            mrpack = next((a for n, a in assets.items()
+                           if n.endswith(".mrpack")), None)
+            if not mrpack:
+                return None
+            zip_asset = next((a for n, a in assets.items()
+                              if n.endswith(".zip")), None)
+            return {
+                "tag": tag,
+                "version": ver_no,
+                "mc_versions": [FO_1201_MC_VERSION],
+                "mrpack_url": mrpack["browser_download_url"],
+                "mrpack_name": mrpack["name"],
+                "zip_url": zip_asset["browser_download_url"] if zip_asset else None,
+                "zip_name": zip_asset["name"] if zip_asset else None,
+                "size": mrpack.get("size", 0),
+            }
+    except Exception as e:
+        debug.dbg_exc(e, "fo/pinned_api")
+    # API недоступен — известные URL ОФИЦИАЛЬНОГО релиза v5.2.8 (детерминированный шаблон)
+    if ver_no == "5.2.8":
+        return {"tag": tag, "version": ver_no,
+                "mc_versions": [FO_1201_MC_VERSION],
+                "mrpack_url": FO_OFFICIAL_MRPACK_URL, "mrpack_name": mrpack_name,
+                "zip_url": FO_OFFICIAL_MRPACK_URL[:-len(".mrpack")] + ".zip",
+                "zip_name": zip_name, "size": 61666}
+    return None
+
+
+def _mrpack_version_from_manifest(path):
+    """Версия MC из modrinth.index.json локального .mrpack (или None)."""
+    try:
+        with zipfile.ZipFile(path, "r") as z:
+            m = json.loads(z.read("modrinth.index.json").decode("utf-8"))
+        return m.get("dependencies", {}).get("minecraft")
+    except Exception as e:
+        debug.dbg_exc(e, "fo/local_mrpack_meta")
+        return None
+
+
+def _fo_fixed_release():
+    """Починенный FO v5.2.8 (Fabric, MC 1.20.1) — приоритетный источник.
+
+    Ванильный FO v5.2.8 плохо настроен под Luxium: обновлены Fabric loader
+    и все моды, удалены Controlify и Iris Shaders (шейдеры рендерит сам
+    Luxium). Готовый .mrpack экспортирован из Modrinth в GitHub-релизы этого
+    репозитория; порядок источников:
+      1) локальный *.mrpack в корне репо / кэше (полный офлайн);
+      2) GitHub API релизов нашего репозитория (ассет *.mrpack);
+      3) известная прямая ссылка FO_1201_MRPACK_URL (API недоступен).
+    Возвращает dict в формате _pick_fo_release() или None.
+    """
+    tag = (FO_1201_PIN_TAG or "").strip() or "fo-5.2.8-fixed"
+    ver_no = re.sub(r"^[^\d]*", "", tag) or "5.2.8"   # 'v5.2.8'/'fo-5.2.8-fixed' -> '5.2.8'
+    local = find_local_mrpack()
+    if local is not None:
+        mc_v = _mrpack_version_from_manifest(local) or FO_1201_MC_VERSION
+        return {"tag": tag, "version": ver_no,
+                "mc_versions": [mc_v],
+                "mrpack_url": None, "local_mrpack": str(local),
+                "mrpack_name": local.name,
+                "zip_url": None, "zip_name": None,
+                "size": local.stat().st_size}
+    api = (f"https://api.github.com/repos/{FO_MRPACK_OWNER}/"
+           f"{FO_MRPACK_REPO}/releases")
+    try:
+        releases = _github_get_json(f"{api}?per_page=100", timeout=30)
+        for r in releases:
+            if r.get("tag_name") != tag:
+                continue
+            mrpack = next((a for a in r.get("assets", [])
+                           if a["name"].endswith(".mrpack")), None)
+            if not mrpack:
+                return None
+            return {"tag": tag, "version": ver_no,
+                    "mc_versions": [FO_1201_MC_VERSION],
+                    "mrpack_url": mrpack["browser_download_url"],
+                    "mrpack_name": mrpack["name"],
+                    "zip_url": None, "zip_name": None,
+                    "size": mrpack.get("size", 0)}
+    except Exception as e:
+        debug.dbg_exc(e, "fo/fixed_api")
+    # API недоступен — известная ссылка релиза. FO_1201_MRPACK_URL может быть
+    # точным URL файла или префиксом .../download/<tag>/ — во втором случае
+    # дописываем типовое имя ассета нашего релиза.
+    url = FO_1201_MRPACK_URL
+    name = url.rsplit("/", 1)[-1]
+    if not name.endswith(".mrpack"):
+        name = f"Fabulously.Optimized-{ver_no}-fixed.mrpack"
+        url = url.rstrip("/") + "/" + name
+    return {"tag": tag, "version": ver_no,
+            "mc_versions": [FO_1201_MC_VERSION],
+            "mrpack_url": url, "mrpack_name": name,
+            "zip_url": None, "zip_name": None, "size": 0}
+
+
+def _pick_fo_release():
+    """Ищет нужный релиз Fabulously Optimized.
+
+    Порядок приоритетов:
+      1) ПОЧИНЕНЫЙ FO v5.2.8 (см. _fo_fixed_release) — локальный .mrpack из
+         репозитория либо наш GitHub-релиз (ванильный FO плохо работает с
+         Luxium: устаревший Fabric/моды, конфликтующие Controlify/Iris);
+      2) официальный неремонтированный FO v5.2.8 (GitHub Fabulously-Optimized);
+      3) самый свежий официальный release (как раньше).
+
+    Возвращает dict: tag, version, mrpack_url, mrpack_name, zip_url, zip_name,
+    size (+ local_mrpack — путь к локальному файлу, если он есть).
     Только release-версии: prerelease=False, draft отброшен, плюс фильтр
     по имени тега (v14.1.0 годится, v15.0.0-alpha.5 / beta — нет).
     .zip-ассет ищется как запасной вариант (если .mrpack недоступен).
     """
+    fixed = _fo_fixed_release()
+    if fixed:
+        return fixed
+    warn("Починенный FO-модпак не найден — беру официальный FO v5.2.8")
+    pinned = _fo_pinned_release()
+    if pinned:
+        return pinned
+    warn(f"FO {FO_OFFICIAL_TAG} (1.20.1) не найден — беру самый свежий релиз")
     releases = _github_get_json(f"{FO_GITHUB_API}?per_page=100", timeout=30)
     best = None
     for r in releases:
@@ -1005,16 +1139,44 @@ def unpack_fo_zip_to_game(zip_path, game_dir, rel_version):
     return True
 
 
+def _finish_fo_luxium(game_dir):
+    """Luxium (Fabric) поверх установленного Fabulously Optimized.
+
+    Приоритетный модпак для Luxium 2.8.4+ (мод получил поддержку Fabric на
+    1.20.1). Неудача не отменяет установку FO: предупреждаем и предлагаем
+    запасной путь — `ofps` (Forge-вариант с Embeddium).
+    """
+    if not luxium_supports_fabric():
+        warn("Локальный Luxium JAR без fabric.mod.json — шейдер-мод не "
+             "подложен; обнови 'Luxium*.jar' в корне репозитория "
+             "(2.8.4-pre-alpha и новее умеют Fabric)")
+        return False
+    if not install_luxium_fabric_mod(game_dir):
+        hint("Запасной вариант: команда `ofps` (Optimized fps, Forge 1.20.1, без Oculus)")
+        return False
+    # Sodium — обязательная зависимость Luxium по fabric.mod.json; FO v5.2.8
+    # обычно уже несёт её, поэтому это проверка/доустановка, а не блокировка.
+    install_sodium_for_luxium(game_dir)
+    hint("Шейдеры: команда `shaders` (Luxium читает обычные shaderpacks/*.zip)")
+    return True
+
+
 def setup_fabulously_optimized():
     info(f"{BOLD}Скачивание Fabulously Optimized{RESET}")
-    hint("Источник: официальный GitHub (только RELEASE, без alpha/beta)")
+    hint(f"Приоритет: починенный FO v5.2.8 (MC {FO_1201_MC_VERSION}, Fabric, "
+         "обновлённые моды, без Controlify/Iris) + Luxium; источник: релиз "
+         f"{FO_MRPACK_OWNER}/{FO_MRPACK_REPO} на GitHub или локальный .mrpack")
     try:
         rel = _pick_fo_release()
     except Exception as e:
         debug.dbg_exc(e, "setup_fo/github")
         err(f"GitHub API: {e}")
         return False
-    info(f"Release: {rel['tag']} ({rel['mrpack_name']}, {rel['size'] // 1024} КБ)")
+    local_pack = rel.get("local_mrpack")
+    if local_pack:
+        info(f"Release: {rel['tag']} (локальный .mrpack: {Path(local_pack).name})")
+    else:
+        info(f"Release: {rel['tag']} ({rel['mrpack_name']}, {rel['size'] // 1024} КБ)")
 
     # ── Куда ставить: ищем реальные .minecraft / game на системе ──
     found = choose_minecraft_dir(auto=True)
@@ -1044,16 +1206,27 @@ def setup_fabulously_optimized():
     if not java_bin:
         info("Java не найдена — использую установку БЕЗ Java (meta.fabricmc.net)")
 
-    # ═══ Путь 1: основной — .mrpack с официального GitHub ═══
+    # ═══ Путь 0: полный офлайн — .mrpack лежит в репозитории (рядом с wine.py) ═══
+    if local_pack:
+        ok(f"Локальный .mrpack найден: {local_pack}")
+        if _validate_mrpack(local_pack):
+            unpack_mrpack_to_game(Path(local_pack), game_dir, java_bin or "java")
+            _finish_fo_luxium(game_dir)
+            hint("Готово! Версия Fabric появится в лаунчере")
+            return True
+        warn("Локальный .mrpack повреждён — автофикс: качаю из интернета")
+
+    # ═══ Путь 1: основной — .mrpack (починенный релиз или официальный FO) ═══
     dest = WINE_DIR / rel["mrpack_name"]
     _autofix_clean_file(dest, min_bytes=10 * 1024)
     if dest.exists() and not _validate_mrpack(dest):
         warn("Кэш .mrpack повреждён — автофикс: перекачиваю")
         _autofix_remove(dest)
     mrpack_ok = False
-    if dest.exists() or download_file(
-            [("GitHub (официально)", rel["mrpack_url"])] + make_github_mirrors(rel["mrpack_url"]),
-            dest, "Fabulously Optimized (.mrpack)", min_size_mb=0):
+    url = rel.get("mrpack_url")
+    if url and (dest.exists() or download_file(
+            [("GitHub", url)] + make_github_mirrors(url),
+            dest, "Fabulously Optimized (.mrpack)", min_size_mb=0)):
         if _validate_mrpack(dest):
             mrpack_ok = True
         else:
@@ -1061,12 +1234,39 @@ def setup_fabulously_optimized():
     if mrpack_ok:
         ok(f".mrpack скачан и проверен: {dest}")
         unpack_mrpack_to_game(dest, game_dir, java_bin or "java")
+        _finish_fo_luxium(game_dir)
         hint("Готово! Версия Fabric появится в лаунчере")
         return True
+
+    # ═══ Путь 1b: починенный mrpack недоступен — официальный FO v5.2.8 ═══
+    if url != FO_OFFICIAL_MRPACK_URL:
+        warn("Починенный .mrpack недоступен — автофикс: ставлю официальный "
+             f"FO {FO_OFFICIAL_TAG} (его моды/шейдеры хуже работают с Luxium)")
+        ver_no = FO_OFFICIAL_TAG.lstrip("v")
+        rel = {"tag": FO_OFFICIAL_TAG, "version": ver_no,
+               "mrpack_url": FO_OFFICIAL_MRPACK_URL,
+               "mrpack_name": f"Fabulously.Optimized-{ver_no}.mrpack",
+               "zip_url": FO_OFFICIAL_MRPACK_URL[:-len(".mrpack")] + ".zip",
+               "zip_name": f"Fabulously.Optimized-{ver_no}.zip",
+               "size": 61666}
+        odest = WINE_DIR / rel["mrpack_name"]
+        _autofix_clean_file(odest, min_bytes=10 * 1024)
+        if ((odest.exists() or download_file(
+                    [("GitHub (официально)", rel["mrpack_url"])]
+                    + make_github_mirrors(rel["mrpack_url"]),
+                    odest, "Fabulously Optimized (официальный .mrpack)", min_size_mb=0))
+                and _validate_mrpack(odest)):
+            ok(f".mrpack скачан и проверен: {odest}")
+            unpack_mrpack_to_game(odest, game_dir, java_bin or "java")
+            _finish_fo_luxium(game_dir)
+            hint("Готово! Версия Fabric появится в лаунчере")
+            return True
 
     # ═══ Путь 2: запасной — официальный .zip релиза + авто-разархивация ═══
     if not rel.get("zip_url"):
         err("Не удалось скачать .mrpack, а zip-ассета в релизе нет")
+        hint("Положи починенный .mrpack в корень репозитория (рядом с wine.py) "
+             "и повтори `fo` — установка пройдёт офлайн")
         return False
     warn("Основной .mrpack недоступен — автофикс: ставлю из официального zip релиза")
     zpath = WINE_DIR / rel["zip_name"]
@@ -1079,13 +1279,15 @@ def setup_fabulously_optimized():
         hint("Проверь сеть/VPN или скачай вручную с https://github.com/Fabulously-Optimized/fabulously-optimized/releases")
         return False
     unpack_fo_zip_to_game(zpath, game_dir, rel["version"])
+    _finish_fo_luxium(game_dir)
     return True
 
 
 # ═══════════════════════════════════════════════════════════════════
 #  OPTIMIZED FPS (Forge-модпак) + LUXIUM (шейдер-мод для Forge)
-#  Аналог `fo` для Forge: скачиваем .mrpack с Modrinth, удаляем Oculus
-#  (Iris-порт, не нужен — Luxium сам рисует шейдеры на Forge), ставим
+#  ЗАПАСНОЙ вариант (приоритетный — Fabulously Optimized v5.2.8 + Luxium
+#  Fabric, команда `fo`). Для Forge: скачиваем .mrpack с Modrinth, удаляем
+#  Oculus (Iris-порт, не нужен — Luxium сам рисует шейдеры на Forge), ставим
 #  профиль Forge без Java и добавляем Luxium в mods/.
 # ═══════════════════════════════════════════════════════════════════
 
@@ -1349,6 +1551,106 @@ def _luxium_local_jars():
         except Exception as e:
             debug.dbg_exc(e, "luxium/local")
     return found
+
+
+def install_luxium_fabric_mod(game_dir):
+    """Luxium 2.8.4+ (dual-loader Forge/Fabric JAR из корня репо) -> mods/ для FO.
+
+    Порядок: 1) уже стоит в mods/; 2) локальный JAR с fabric.mod.json внутри
+    (офлайн, без сети); 3) старый forge-only JAR — не подходит для Fabric,
+    предупреждаем и предлагаем `ofps`. Возвращает True/False.
+    """
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    for f in mods_dir.glob("*.jar"):
+        if "luxium" in f.name.lower() or "luxia" in f.name.lower():
+            ok(f"Luxium уже установлен: {f.name}")
+            return True
+    for cand in _luxium_local_jars():
+        try:
+            with zipfile.ZipFile(cand) as z:
+                has_fabric = "fabric.mod.json" in z.namelist()
+        except Exception as e:
+            debug.dbg_exc(e, "luxium/fabric_check")
+            has_fabric = False
+        if has_fabric:
+            shutil.copy2(cand, mods_dir / cand.name)
+            ok(f"Luxium (Fabric) из локального файла: {cand.name}")
+            return True
+    warn("Локальный Luxium JAR без fabric.mod.json (forge-only) — "
+         "для Fabulously Optimized он не подойдёт; используй команду `ofps` "
+         "(Forge 1.20.1) или обнови файл Luxium*.jar в корне репозитория")
+    return False
+
+
+def install_sodium_for_luxium(game_dir):
+    """Sodium — обязательная зависимость Luxium на Fabric (fabric.mod.json).
+
+    FO v5.2.8 уже несёт Sodium, поэтому при неудаче только предупреждаем
+    (в отличие от Embeddium в `ofps`, где без зависимости краш). Порядок:
+      1) любой *sodium*.jar уже в mods/;
+      2) локальный jar в корне репо/кэше (офлайн);
+      3) Modrinth API: версия из depends Luxium (точно 0.5.13) + MC 1.20.1
+         + fabric, скачивание по зеркалам modrinth_file_mirrors().
+    Возвращает True/False.
+    """
+    mods_dir = Path(game_dir) / "mods"
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    for f in mods_dir.glob("*.jar"):
+        if "sodium" in f.name.lower():
+            ok(f"Sodium уже установлен: {f.name}")
+            return True
+    for cand in _local_mod_jars("sodium"):
+        shutil.copy2(cand, mods_dir / cand.name)
+        ok(f"Sodium из локального файла: {cand.name}")
+        return True
+    # требуемая версия — из fabric.mod.json Luxium (дефолт — пин константы)
+    want = luxium_fabric_dep("sodium") or SODIUM_PINNED_VERSION
+    want_core = re.sub(r"^[^\d]*", "", want).split("-")[0] or SODIUM_PINNED_VERSION
+    try:
+        import urllib.parse as _up
+        q = _up.urlencode({"game_versions": json.dumps([SODIUM_MC_VERSION]),
+                           "loaders": json.dumps(["fabric"]), "limit": 100})
+        versions = _http_get_json(f"{SODIUM_VERSIONS_API}?{q}", timeout=30)
+    except Exception as e:
+        debug.dbg_exc(e, "sodium/modrinth_api")
+        versions = []
+    def _core(v):
+        m = re.search(r"\d+(?:\.\d+)*", str(v.get("version_number", "")))
+        return m.group(0) if m else ""
+    exact = [v for v in versions if isinstance(v, dict) and _core(v) == want_core]
+    pool = exact or sorted((v for v in versions if isinstance(v, dict)),
+                           key=lambda v: _ver_tuple(_core(v)), reverse=True)
+    for v in pool:
+        if (v.get("status") or "").lower() not in ("release", "listed"):
+            continue
+        files = v.get("files") or []
+        if not files:
+            continue
+        fv = files[0]
+        url = fv.get("url", "")
+        filename = fv.get("filename") or f"sodium-{v.get('version_number','')}.jar"
+        sha1 = (fv.get("hashes") or {}).get("sha1", "")
+        dest = WINE_DIR / filename
+        mirrors = modrinth_file_mirrors(url)
+        if not mirrors:
+            continue
+        if not (dest.exists() and (not sha1 or verify_sha1(dest, sha1)[0])):
+            if dest.exists():
+                _autofix_remove(dest)
+            if not download_file(mirrors, dest, filename, min_size_mb=0):
+                continue
+            if sha1 and not verify_sha1(dest, sha1)[0]:
+                _autofix_remove(dest)
+                continue
+        shutil.copy2(dest, mods_dir / filename)
+        ok(f"Sodium установлен в mods/: {filename}")
+        return True
+    warn("Sodium (зависимость Luxium для Fabric) скачать не удалось — "
+         f"положи *sodium*.jar в {REPO_ROOT} рядом с wine.py и повтори `fo`; "
+         f"нужна версия {want_core} для MC {SODIUM_MC_VERSION} "
+         "(https://modrinth.com/mod/sodium)")
+    return False
 
 
 def install_luxium_mod(game_dir):
@@ -1735,6 +2037,8 @@ def _remove_oculus_from_mods(game_dir):
 
 def setup_optimized_fps():
     info(f"{BOLD}Скачивание Optimized fps (Forge-модпак){RESET}")
+    hint("Запасной вариант для Luxium; приоритетный модпак — `fo` "
+         "(Fabulously Optimized v5.2.8, Fabric 1.20.1)")
     hint("Без мода Oculus — шейдеры рисует Luxium (Forge 1.20.1)")
     try:
         rel = _pick_ofps_release()
@@ -2088,14 +2392,14 @@ def cmd_minecraft():
         print(f"\n{BOLD}═══════ MINECRAFT ═══════{RESET}")
         print(f"  {CYAN}1{RESET}) Prism Launcher (Linux)")
         print(f"  {CYAN}2{RESET}) Legacy Launcher (Portable .jar)")
-        print(f"  {CYAN}3{RESET}) Fabulously Optimized (скачать + распаковать)")
+        print(f"  {CYAN}3{RESET}) Fabulously Optimized v5.2.8 (1.20.1) + Luxium — приоритет")
         print(f"  {CYAN}4{RESET}) OptiFine (скачать + установить)")
         print(f"  {CYAN}5{RESET}) Показать пути")
         print(f"  {CYAN}6{RESET}) Установить Java (для OptiFine)")
         print(f"  {CYAN}7{RESET}) Автофикс игры (проверка + починка ошибок)")
         print(f"  {CYAN}8{RESET}) Миры → Диск D / ← Диск D (RED OS)")
         print(f"  {CYAN}9{RESET}) Установить шейдеры (shaderpacks)")
-        print(f"  {CYAN}10{RESET}) Optimized fps (Forge + Luxium, без Oculus)")
+        print(f"  {CYAN}10{RESET}) Optimized fps (Forge + Luxium, без Oculus) — запасной")
         print(f"  {CYAN}0{RESET}) Назад")
         try:
             choice = input(f"{YELLOW}Выбор: {RESET}").strip()

@@ -30,7 +30,13 @@ bash install.sh
 - 🚀 DXVK (d3d9 / d3d10 / d3d11) + автоматическая установка в префикс
 - 🧩 Winetricks: автофиксы отсутствующих DLL (vcrun*, d3dx*, xact, ...)
 - ⛏ Minecraft: Prism, Legacy Launcher, Fabulously Optimized, Optimized fps
-  (`ofps`: Forge 1.20.1 без Oculus, шейдер-мод Luxium — берётся из файла
+  (`fo`: **приоритетный** модпак для Luxium — Fabulously Optimized **v5.2.8**
+  (последний релиз FO для MC 1.20.1; ветки 13/14/15 — только 1.21+), Fabric,
+  без Java; после сборки в `mods/` подкладывается Luxium из файла
+  `Luxium*.jar` в корне репозитория — с 2.8.4-pre-alpha это dual-loader JAR
+  Forge+Fabric, обязательная зависимость Sodium 0.5.13 проверяется/доустанавливается
+  с Modrinth; тег переопределяется через `WI_FO_VERSION`;
+  `ofps`: запасной вариант — Forge 1.20.1 без Oculus, Luxium берётся из файла
   `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно;
   обязательная зависимость Embeddium (`embeddium-0.3.31+mc1.20.1.jar`) тоже
   закоммичена в корень репо и сверяется по SHA-1 — полный офлайн даже при
