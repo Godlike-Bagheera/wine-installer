@@ -14,6 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from unittest import mock
@@ -486,6 +487,196 @@ check("embeddium_version_range доступна из minecraft (импортир
 check("_ver_tuple сравнивает числа, а не строки",
       mc._ver_tuple("0.3.31") < mc._ver_tuple("0.4")
       and mc._ver_tuple("0.10.0") > mc._ver_tuple("0.9.9"))
+
+# ═══════════ 8. Luxium 2.8.4 (Fabric) + FO v5.2.8 — приоритетный путь ═══════════
+print("== 8. FO v5.2.8 pin + Luxium Fabric + Sodium ==")
+
+REAL_LUX = ROOT / "Luxium Let there be light-2.8.4-pre-alpha forge-fabric.jar"
+check("реальный dual-loader JAR распознан как Fabric-совместимый",
+      cfg.luxium_supports_fabric() is True)
+check("fabric.mod.json: зависимость sodium = 0.5.13",
+      cfg.luxium_fabric_dep("sodium") == "0.5.13")
+check("fabric.mod.json: зависимость fabric-api = >=0.92.2+1.20.1",
+      cfg.luxium_fabric_dep("fabric-api") == ">=0.92.2+1.20.1")
+
+# forge-only JAR (как старый Luxia-Shaders) -> luxium_supports_fabric False
+fo_only = TMP / "luxhome2"
+fo_only.mkdir()
+with zipfile.ZipFile(fo_only / "Luxium-forge-only.jar", "w") as z:
+    z.writestr("META-INF/mods.toml", 'modId="luxium"\n')
+    z.writestr("dummy.bin", b"x" * (6 * 1024 * 1024))
+orig_repo = cfg.REPO_ROOT
+orig_wine = cfg.WINE_DIR
+cfg.REPO_ROOT = fo_only
+try:
+    check("forge-only JAR (без fabric.mod.json) -> supports_fabric False",
+          cfg.luxium_supports_fabric() is False)
+
+    # ═══ починенный FO: приоритет над официальным v5.2.8 ═══
+    def _raise2(*a, **k):
+        raise RuntimeError("network disabled in test")
+    orig_github2 = mc._github_get_json
+    mc._github_get_json = _raise2
+    try:
+        # локального mrpack нет, API недоступен -> URL нашего GitHub-релиза
+        fx = mc._fo_fixed_release()
+        check("_fo_fixed_release без сети строит URL починенного релиза "
+              "(Godlike-Bagheera/wine-installer, тег fo-5.2.8-fixed)",
+              fx is not None and fx["tag"] == "fo-5.2.8-fixed"
+              and fx["mrpack_url"].startswith(
+                  "https://github.com/Godlike-Bagheera/wine-installer/"
+                  "releases/download/fo-5.2.8-fixed/")
+              and fx["mrpack_name"].endswith(".mrpack"))
+        rel_fx = mc._pick_fo_release()
+        check("_pick_fo_release приоритетно отдаёт починенный FO, "
+              "а не официальный v5.2.8",
+              rel_fx["tag"] == "fo-5.2.8-fixed")
+        # WI_FO_VERSION=v5.2.8 -> официальный пин по-прежнему доступен напрямую
+        mc.FO_1201_PIN_TAG = "v5.2.8"
+        try:
+            pin = mc._fo_pinned_release()
+            check("официальный пин v5.2.8 без сети отдаёт URL Fabulously-Optimized",
+                  pin is not None and pin["version"] == "5.2.8"
+                  and "Fabulously-Optimized/fabulously-optimized" in pin["mrpack_url"])
+        finally:
+            mc.FO_1201_PIN_TAG = "fo-5.2.8-fixed"
+    finally:
+        mc._github_get_json = orig_github2
+
+    # локальный .mrpack в корне репо -> полный офлайн, сеть не нужна
+    mp = fo_only / "Fabulously.Optimized-5.2.8-fixed.mrpack"
+    with zipfile.ZipFile(mp, "w") as z:
+        z.writestr("modrinth.index.json", json.dumps({
+            "dependencies": {"minecraft": "1.20.1", "fabric-loader": "0.16.10"},
+            "files": []}))
+    check("find_local_mrpack находит *.mrpack в корне репо",
+          cfg.find_local_mrpack() == mp)
+    with mock.patch.object(mc, "_github_get_json", _raise2):
+        loc = mc._fo_fixed_release()
+        check("_fo_fixed_release: локальный .mrpack важнее интернета (offlline)",
+              loc is not None and loc.get("local_mrpack") == str(mp)
+              and loc["mrpack_url"] is None
+              and loc["mc_versions"] == ["1.20.1"])
+        rel_loc = mc._pick_fo_release()
+        check("_pick_fo_release возвращает локальный починенный mrpack",
+              rel_loc.get("local_mrpack") == str(mp))
+    # битый zip с расширением .mrpack игнорируется
+    bad = fo_only / "broken.mrpack"
+    bad.write_bytes(b"not a zip at all, but big enough to pass size gate" * 50)
+    os.utime(bad, (time.time() + 10, time.time() + 10))
+    check("find_local_mrpack пропускает битые (не zip) файлы",
+          cfg.find_local_mrpack() == mp)
+finally:
+    cfg.REPO_ROOT = orig_repo
+    cfg.WINE_DIR = orig_wine
+
+# пин FO v5.2.8: API недоступен -> фолбек на известные URL релиза
+def _raise(*a, **k):
+    raise RuntimeError("network disabled in test")
+orig_github = mc._github_get_json
+mc._github_get_json = _raise
+try:
+    # локального .mrpack нет (REPO_ROOT — репозиторий без фикс-архива) ->
+    # фолбек строит URL нашего починенного релиза из шаблона
+    fx2 = mc._fo_fixed_release()
+    check("_fo_fixed_release фолбек по умолчанию (без сети и локального файла)",
+          fx2 is not None and fx2["tag"] == "fo-5.2.8-fixed"
+          and fx2["mrpack_url"].startswith(
+              "https://github.com/Godlike-Bagheera/wine-installer/releases/"
+              "download/fo-5.2.8-fixed/")
+          and fx2["mrpack_name"].endswith(".mrpack"))
+    # официальный пин проверяем с его тегом (WI_FO_VERSION=v5.2.8)
+    mc.FO_1201_PIN_TAG = "v5.2.8"
+    try:
+        pinned = mc._fo_pinned_release()
+        check("FO пин v5.2.8 отдаётся даже без GitHub API",
+              pinned is not None and pinned["tag"] == "v5.2.8"
+              and pinned["mrpack_url"].endswith("Fabulously.Optimized-5.2.8.mrpack")
+              and pinned["zip_url"].endswith("Fabulously.Optimized-5.2.8.zip"))
+        rel = mc._pick_fo_release()
+        check("_pick_fo_release возвращает пин 5.2.8 (не 14.x/15.x), "
+              "когда WI_FO_VERSION=v5.2.8",
+              rel["version"] == "5.2.8")
+    finally:
+        mc.FO_1201_PIN_TAG = "fo-5.2.8-fixed"
+finally:
+    mc._github_get_json = orig_github
+
+# install_luxium_fabric_mod: офлайн-копирование реального dual-JAR в mods/
+game_f = TMP / "game_fo"
+(game_f / "mods").mkdir(parents=True)
+with mock.patch.object(mc, "REPO_ROOT", LUX_HOME), \
+     mock.patch.object(mc, "WINE_DIR", LUX_HOME):
+    if REAL_LUX.exists():
+        import shutil as _sh
+        _sh.copy2(REAL_LUX, LUX_HOME / REAL_LUX.name)
+    ok_f = mc.install_luxium_fabric_mod(game_f)
+    placed = [f.name for f in (game_f / "mods").glob("*.jar")]
+    check("Luxium (Fabric) скопирован из локального JAR в mods/",
+          ok_f and any("uxi" in n.lower() for n in placed))
+    # повторная установка = no-op
+    with mock.patch.object(mc, "_luxium_local_jars", lambda: []):
+        check("повторная установка Luxium (Fabric) = no-op",
+              mc.install_luxium_fabric_mod(game_f))
+
+# forge-only -> отказ + подсказка про `ofps`
+game_f2 = TMP / "game_fo2"
+game_f2.mkdir()
+cfg.REPO_ROOT = fo_only
+try:
+    with mock.patch.object(mc, "REPO_ROOT", fo_only), \
+         mock.patch.object(mc, "WINE_DIR", fo_only):
+        check("forge-only Luxium не кладётся в Fabric-модпак",
+              mc.install_luxium_fabric_mod(game_f2) is False
+              and not list((game_f2 / "mods").glob("*.jar")))
+finally:
+    cfg.REPO_ROOT = orig_repo
+
+# Sodium: уже в mods/ -> no-op; иначе — Modrinth API (mock) с точной версией 0.5.13
+game_s = TMP / "game_sod"
+(game_s / "mods").mkdir(parents=True)
+(game_s / "mods" / "sodium-fabric-0.5.13+mc1.20.1.jar").write_bytes(b"z")
+with mock.patch.object(mc, "REPO_ROOT", fo_only), \
+     mock.patch.object(mc, "WINE_DIR", fo_only):
+    check("Sodium уже установлен -> no-op", mc.install_sodium_for_luxium(game_s))
+(game_s / "mods" / "sodium-fabric-0.5.13+mc1.20.1.jar").unlink()
+
+SODUM_JSON = [{"id": "OihdIimA", "version_number": "mc1.20.1-0.5.13-fabric",
+               "status": "release", "loaders": ["fabric"],
+               "game_versions": ["1.20.1"],
+               "files": [{"filename": "sodium-fabric-0.5.13+mc1.20.1.jar",
+                          "url": "https://cdn.modrinth.com/data/AANobbMI/xx/sodium-fabric-0.5.13%2Bmc1.20.1.jar",
+                          "hashes": {"sha1": ""}}]},
+              {"id": "zzz", "version_number": "mc1.20.1-0.5.11",
+               "status": "release", "loaders": ["fabric"],
+               "game_versions": ["1.20.1"],
+               "files": [{"filename": "sodium-fabric-0.5.11+mc1.20.1.jar",
+                          "url": "https://cdn.modrinth.com/data/AANobbMI/yy/sodium.jar",
+                          "hashes": {"sha1": ""}}]}]
+
+def fake_dl_sodium(urls, dest, name, **kw):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(dest, "w") as z:
+        z.writestr("fabric.mod.json", '{"id":"sodium"}')
+    return True
+
+with mock.patch.object(mc, "_http_get_json", lambda url, **k: SODUM_JSON), \
+     mock.patch.object(mc, "download_file", fake_dl_sodium), \
+     mock.patch.object(mc, "REPO_ROOT", fo_only), \
+     mock.patch.object(mc, "WINE_DIR", fo_only):
+    ok_s = mc.install_sodium_for_luxium(game_s)
+    check("Sodium: взята точная версия 0.5.13 из depends Luxium (не 0.5.11)",
+          ok_s and (game_s / "mods" / "sodium-fabric-0.5.13+mc1.20.1.jar").exists())
+
+# без сети и локального файла -> warn, но False (в FO это не блокирует установку)
+with mock.patch.object(mc, "_http_get_json", _raise), \
+     mock.patch.object(mc, "download_file", lambda *a, **k: False), \
+     mock.patch.object(mc, "REPO_ROOT", fo_only), \
+     mock.patch.object(mc, "WINE_DIR", fo_only):
+    game_s2 = TMP / "game_sod2"
+    game_s2.mkdir()
+    check("Sodium: без файла и сети -> False (предупреждение, не краш)",
+          mc.install_sodium_for_luxium(game_s2) is False)
 
 
 print()
