@@ -495,13 +495,46 @@ check("_ver_tuple сравнивает числа, а не строки",
 # ═══════════ 8. Luxium 2.8.4 (Fabric) + FO v5.2.8 — приоритетный путь ═══════════
 print("== 8. FO v5.2.8 pin + Luxium Fabric + Sodium ==")
 
+# Бинарные ассеты (Luxium*.jar, *.mrpack) в git НЕ коммитятся (см. .gitignore)
+# — они лежат только в GitHub-релизе `fo-5.2.8-fixed` и/или в локальном кэше.
+# Поэтому тест сам собирает stand-in реального dual-loader JAR с настоящим
+# содержимым fabric.mod.json Luxium 2.8.4-pre-alpha (sodium 0.5.13,
+# fabric-api >=0.92.2+1.20.1). Если настоящий файл всё же кладут рядом с
+# wine.py вручную (офлайн-кэш), он имеет приоритет над стендом.
 REAL_LUX = ROOT / "Luxium Let there be light-2.8.4-pre-alpha forge-fabric.jar"
-check("реальный dual-loader JAR распознан как Fabric-совместимый",
-      cfg.luxium_supports_fabric() is True)
-check("fabric.mod.json: зависимость sodium = 0.5.13",
-      cfg.luxium_fabric_dep("sodium") == "0.5.13")
-check("fabric.mod.json: зависимость fabric-api = >=0.92.2+1.20.1",
-      cfg.luxium_fabric_dep("fabric-api") == ">=0.92.2+1.20.1")
+LUX_STANDIN = LUX_HOME / REAL_LUX.name
+if not REAL_LUX.exists():
+    FABRIC_META_284 = {
+        "id": "luxium", "version": "2.8.4-pre-alpha",
+        "entrypoints": {"main": ["ru.gamemods.luxium.FabricMod"]},
+        "depends": {"fabricloader": ">=0.15.0", "minecraft": "1.20.1",
+                    "java": ">=17", "sodium": "0.5.13",
+                    "fabric-api": ">=0.92.2+1.20.1"},
+    }
+    with zipfile.ZipFile(LUX_STANDIN, "w") as z:
+        z.writestr("fabric.mod.json", json.dumps(FABRIC_META_284))
+        z.writestr("META-INF/mods.toml",
+                   'modLoader="javafml"\n[[mods]]\nmodId="luxium"\n'
+                   '[[dependencies.luxium]]\nmodId="embeddium"\n'
+                   'mandatory=true\nversionRange="[0.3.31,0.4)"\n')
+        z.writestr("dummy.bin", b"x" * (6 * 1024 * 1024))
+else:
+    shutil.copy2(REAL_LUX, LUX_STANDIN)
+# cfg читает REPO_ROOT/WINE_DIR напрямую (не через mc-алиасы) — наводим их
+# на стенд; в LUX_HOME других *uxi*.jar нет, так что детерминированно.
+_cfg_orig_repo, _cfg_orig_wine = cfg.REPO_ROOT, cfg.WINE_DIR
+cfg.REPO_ROOT = LUX_HOME
+cfg.WINE_DIR = LUX_HOME
+try:
+    check("dual-loader JAR распознан как Fabric-совместимый",
+          cfg.luxium_supports_fabric() is True)
+    check("fabric.mod.json: зависимость sodium = 0.5.13",
+          cfg.luxium_fabric_dep("sodium") == "0.5.13")
+    check("fabric.mod.json: зависимость fabric-api = >=0.92.2+1.20.1",
+          cfg.luxium_fabric_dep("fabric-api") == ">=0.92.2+1.20.1")
+finally:
+    cfg.REPO_ROOT = _cfg_orig_repo
+    cfg.WINE_DIR = _cfg_orig_wine
 
 # forge-only JAR (как старый Luxia-Shaders) -> luxium_supports_fabric False
 fo_only = TMP / "luxhome2"
@@ -512,6 +545,7 @@ with zipfile.ZipFile(fo_only / "Luxium-forge-only.jar", "w") as z:
 orig_repo = cfg.REPO_ROOT
 orig_wine = cfg.WINE_DIR
 cfg.REPO_ROOT = fo_only
+cfg.WINE_DIR = fo_only
 try:
     check("forge-only JAR (без fabric.mod.json) -> supports_fabric False",
           cfg.luxium_supports_fabric() is False)
@@ -612,14 +646,12 @@ try:
 finally:
     mc._github_get_json = orig_github
 
-# install_luxium_fabric_mod: офлайн-копирование реального dual-JAR в mods/
+# install_luxium_fabric_mod: офлайн-копирование dual-JAR в mods/
+# (стенд LUX_STANDIN из LUX_HOME уже создан выше — бинарный JAR в git не лежит)
 game_f = TMP / "game_fo"
 (game_f / "mods").mkdir(parents=True)
 with mock.patch.object(mc, "REPO_ROOT", LUX_HOME), \
      mock.patch.object(mc, "WINE_DIR", LUX_HOME):
-    if REAL_LUX.exists():
-        import shutil as _sh
-        _sh.copy2(REAL_LUX, LUX_HOME / REAL_LUX.name)
     ok_f = mc.install_luxium_fabric_mod(game_f)
     placed = [f.name for f in (game_f / "mods").glob("*.jar")]
     check("Luxium (Fabric) скопирован из локального JAR в mods/",
@@ -635,6 +667,7 @@ with mock.patch.object(mc, "REPO_ROOT", LUX_HOME), \
 game_f2 = TMP / "game_fo2"
 game_f2.mkdir()
 cfg.REPO_ROOT = fo_only
+cfg.WINE_DIR = fo_only
 try:
     with mock.patch.object(mc, "REPO_ROOT", fo_only), \
          mock.patch.object(mc, "WINE_DIR", fo_only), \
@@ -645,6 +678,7 @@ try:
               and not list((game_f2 / "mods").glob("*.jar")))
 finally:
     cfg.REPO_ROOT = orig_repo
+    cfg.WINE_DIR = orig_wine
 
 # живой GitHub-релиз (без моков сети): forge-only локально + API доступен ->
 # скачивается нормальный dual-JAR из ассетов релиза (имя с точками берётся
