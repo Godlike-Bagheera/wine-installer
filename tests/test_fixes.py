@@ -59,8 +59,20 @@ check("битый кэш не принят как успешная закачк�
 # ── 3. make_github_mirrors: api.github.com не оборачивается прокси ──
 m = make_github_mirrors("https://api.github.com/repos/x/releases")
 check("для API нет зеркал-прокси", m == [])
-m2 = make_github_mirrors("https://github.com/a/b/releases/download/v1/f.zip")
-check("для release-ассета зеркала есть", len(m2) == 3 and all("ghfast" in u or "ghproxy" in u or "gh-proxy" in u for _, u in m2))
+m2_url = "https://github.com/a/b/releases/download/v1/f.zip"
+m2 = make_github_mirrors(m2_url)
+# Актуальный список рабочих зеркал (см. _GH_PROXIES в modules/config.py):
+# ghfast.top / ghproxy.net / gh.llkk.cc — проверены живыми запросами;
+# gh-proxy.com оставлен как резерв (403 на релиз-ассеты). Тест сверяется с
+# самим списком прокси, а не с хардкодом, чтобы не устаревать при ротации.
+from modules.config import gh_proxies
+proxies = gh_proxies()
+check(
+    "для release-ассета зеркала есть",
+    len(m2) == len(proxies)
+    and [n for n, _ in m2] == [n for n, _ in proxies]
+    and all(u == pfx + m2_url for (n, u), (_, pfx) in zip(m2, proxies)),
+)
 
 # ── 4. sha1/sha512 утилиты ──
 h = tmp / "hashme.bin"
