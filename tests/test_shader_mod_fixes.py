@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+
 # fake-HOME: всегда свежий tempdir (setdefault не сработал бы, если HOME
 # уже задан в окружении — тесты начали бы трогать реальный ~/.minecraft).
 # WI_FAKE_HOME=1 запрещает config._resolve_home фолбэк на passwd-дом (/root).

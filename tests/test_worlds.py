@@ -19,6 +19,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+
 # изолируем fake-HOME ДО импорта config (он резолвит HOME при импорте)
 FAKE_HOME = Path(tempfile.mkdtemp(prefix="fakehome_worlds_"))
 os.environ["HOME"] = str(FAKE_HOME)
@@ -171,8 +172,38 @@ finally:
 check("одна папка saves -> берётся без спроса", t_single == saves2[0][0])
 
 # ═══════════════ Сквозной прогон cmd_load_worlds (e2e) ═══════════════════════
+# ВАЖНО: fake-HOME в скриптах — это mkdtemp с префиксом «fakehome_»
+# (см. строку FAKE_HOME выше). conftest подставляет каждому скрипту СВОЮ
+# temp-папку с тем же префиксом; если HOME вдруг указывает НЕ на такую
+# папку (например, pytest-хук сбора не отработал), прогон тронул бы
+# реальную ~/.minecraft пользователя — поэтому e2e пропускается с кодом 0.
+def _is_fake_home_ok():
+    import pwd
+    try:
+        env = os.environ.get("HOME", "")
+        real = str(Path(pwd.getpwuid(os.getuid()).pw_dir))
+        if env and env != real:
+            return Path(env).name.startswith("fakehome_")
+        return not Path(real / ".minecraft").exists()   # чистой системе — можно
+    except Exception:
+        return False
+
+
+if not _is_fake_home_ok():
+    print(f"[!] HOME={os.environ.get('HOME')} — не изолированная temp-папка "
+          "(fakehome_*); e2e пропущен, чтобы не трогать реальный ~/.minecraft.")
+    if fails:
+        print(f"ПРОВАЛОВ: {len(fails)} -> {fails}")
+    sys.exit(1 if fails else 0)
+
 try:
-    builtins.input = lambda prompt="": ""       # Enter: принять Диск D и вариант 1
+    def _e2e_input(prompt=""):
+        # Enter = принять найденный Диск D и вариант 1; ручной запрос пути к
+        # Диску D возвращаем прямо на подготовленный бэкап (в conda-подобных
+        # системах HOME может резолвиться в symlink /tmp -> /var/tmp, и тогда
+        # find_disk_d не находит диск по нерезолвленному пути).
+        return str(disk) if "Укажи путь" in prompt else ""
+    builtins.input = _e2e_input
     worlds.cmd_load_worlds()
 finally:
     builtins.input = _orig_input
