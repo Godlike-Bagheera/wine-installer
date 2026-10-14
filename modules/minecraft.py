@@ -960,6 +960,27 @@ def _mrpack_version_from_manifest(path):
         return None
 
 
+def _gh_asset_or_none(url, timeout=30):
+    """JSON одного ассета GitHub-релиза по browser_download_url (или None)."""
+    m = re.search(r"github\.com/([^/]+)/([^/]+)/releases/download/([^/]+)/(.+)$",
+                  url or "")
+    if not m:
+        return None
+    owner, repo, tag, name = m.groups()
+    api = (f"https://api.github.com/repos/{owner}/{repo}/releases/"
+           f"tags/{urllib.parse.quote(tag)}")
+    try:
+        data = _github_get_json(api, timeout=timeout)
+    except Exception as e:
+        debug.dbg_exc(e, "fo/fixed_tag_api")
+        return None
+    want = urllib.parse.unquote(name).lower()
+    for a in data.get("assets", []):
+        if a.get("name", "").lower() == want and a.get("browser_download_url"):
+            return a
+    return None
+
+
 def _fo_fixed_release():
     """Починенный FO v5.2.8 (Fabric, MC 1.20.1) — приоритетный источник.
 
@@ -972,17 +993,53 @@ def _fo_fixed_release():
     даже когда GitHub глючит). Локальный *.mrpack (корень репо / кэш) —
     только офлайн-переопределение для продвинутых, не обязательность.
     Порядок источников (файл в git НЕ нужен — это только офлайн-кэш):
-      1) GitHub API релизов нашего репозитория (ассет *.mrpack) — свежий;
+      1) точечный GitHub API по тегу релиза (ассет *.mrpack) — без пагинации,
+         не упирается в лимит 60 запросов/час на списке из 100 релизов;
+      1b) если по тегу ассет не нашёлся — общий список релизов (на случай,
+         если пользователь переопределил WI_FO_VERSION чужим тегом);
       2) известная прямая ссылка FO_1201_MRPACK_URL (API недоступен),
-         скачивание через gh-прокси (fo_mrpack_mirrors);
+         скачивание через gh-прокси (fo_mrpack_mirrors); если URL точный —
+         метаданные берём из API ассета (реальное имя/размер из релиза, а не
+         типовое имя из формулы — иначе при переименовании ассета получаем
+         404 на всех зеркалах);
       3) локальный *.mrpack (корень репо / WINE_DIR) — офлайн-переопределение,
          используется когда сеть не отдала манифест релиза.
     Возвращает dict в формате _pick_fo_release() или None.
     """
     tag = (FO_1201_PIN_TAG or "").strip() or "fo-5.2.8-fixed"
-    ver_no = re.sub(r"^[^\d]*", "", tag) or "5.2.8"   # 'v5.2.8'/'fo-5.2.8-fixed' -> '5.2.8'
+    # чистим и префикс ('fo-', 'v'), и суффикс ('-fixed'): для отображения и
+    # типовых имён остаётся голое '5.2.8' (иначе вернём '5.2.8-fixed')
+    ver_no = re.sub(r"^[^\d]*", "", tag).split("-")[0] or "5.2.8"
     api = (f"https://api.github.com/repos/{FO_MRPACK_OWNER}/"
            f"{FO_MRPACK_REPO}/releases")
+
+    def _mk(mrpack):
+        return {"tag": tag, "version": ver_no,
+                "mc_versions": [FO_1201_MC_VERSION],
+                "mrpack_url": mrpack["browser_download_url"],
+                "mrpack_name": mrpack["name"],
+                "zip_url": None, "zip_name": None,
+                "size": mrpack.get("size", 0)}
+
+    # 1) точечный эндпоинт по тегу (1 запрос вместо списка на 100 релизов)
+    try:
+        rel = _github_get_json(f"{api}/tags/{urllib.parse.quote(tag)}", timeout=30)
+        assets = rel.get("assets", [])
+        mrpack = next((a for a in assets if a["name"].endswith(".mrpack")), None)
+        if not mrpack:  # суффикс -fixed уже в теге — в имени он избыточен
+            guess = f"Fabulously.Optimized-{ver_no}.mrpack"
+            mrpack = next((a for a in assets
+                           if a["name"].lower() == guess.lower()), None)
+        if mrpack:
+            return _mk(mrpack)
+        if assets:
+            # ассеты есть, но ни один не .mrpack — вероятно, другой формат
+            warn("В релизе нет .mrpack-ассета; пробую остальные источники")
+    except Exception as e:
+        debug.dbg_exc(e, "fo/fixed_tag_api")
+    # 1b) запасной путь — общий список релизов (например, WI_FO_VERSION
+    # переопределён тегом, которого нет как отдельного эндпоинта... эндпоинт
+    # по тегу работает всегда, но на случай редких глюков API держим fallback)
     try:
         releases = _github_get_json(f"{api}?per_page=100", timeout=30)
         for r in releases:
@@ -992,12 +1049,7 @@ def _fo_fixed_release():
                            if a["name"].endswith(".mrpack")), None)
             if not mrpack:
                 return None
-            return {"tag": tag, "version": ver_no,
-                    "mc_versions": [FO_1201_MC_VERSION],
-                    "mrpack_url": mrpack["browser_download_url"],
-                    "mrpack_name": mrpack["name"],
-                    "zip_url": None, "zip_name": None,
-                    "size": mrpack.get("size", 0)}
+            return _mk(mrpack)
     except Exception as e:
         debug.dbg_exc(e, "fo/fixed_api")
     # API недоступен — известная ссылка релиза. FO_1201_MRPACK_URL может быть
@@ -1640,14 +1692,30 @@ def _luxium_github_fallbacks():
     через gh-прокси (fo_mrpack_mirrors). Имя переопределяется через
     WI_LUXIUM_JAR_NAME. Возвращает [(label, url)] (может быть пустым).
     """
+    base = f"https://github.com/{FO_MRPACK_OWNER}/{FO_MRPACK_REPO}/releases/"
+    tag = (FO_1201_PIN_TAG or "").strip() or "fo-5.2.8-fixed"
     jar_name = os.environ.get("WI_LUXIUM_JAR_NAME", "").strip()
     if not jar_name:
-        # дефолт — имя локального JAR в репо, иначе типовое для 2.8.4
+        # Точное имя ассета берём из GitHub API релиза: файлы в релизе могут
+        # называться через точки («Luxium.Let.there.be.light-...forge-fabric.
+        # jar»), а локальные копии Modrinth-экспорта — через пробелы; типовое
+        # имя-догадка дало бы 404 на всех зеркалах. API недоступен — сначала
+        # имя локального JAR, затем типовая догадка.
+        try:
+            rel = _github_get_json(
+                f"https://api.github.com/repos/{FO_MRPACK_OWNER}/{FO_MRPACK_REPO}"
+                f"/releases/tags/{urllib.parse.quote(tag)}", timeout=30)
+            for a in rel.get("assets", []):
+                n = a.get("name", "")
+                if n.endswith(".jar") and ("luxi" in n.lower()):
+                    jar_name = n
+                    break
+        except Exception as e:
+            debug.dbg_exc(e, "luxium/github_name_api")
+    if not jar_name:
         local = _luxium_local_jars()
         jar_name = local[0].name if local else \
             "Luxium Let there be light-2.8.4-pre-alpha forge-fabric.jar"
-    base = f"https://github.com/{FO_MRPACK_OWNER}/{FO_MRPACK_REPO}/releases/"
-    tag = (FO_1201_PIN_TAG or "").strip() or "fo-5.2.8-fixed"
     return fo_mrpack_mirrors(base + f"download/{tag}/{urllib.parse.quote(jar_name)}")
 
 
