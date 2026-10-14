@@ -339,6 +339,10 @@ FO_MODRINTH_API = "https://api.modrinth.com/v2/project/fabulously-optimized/vers
 # .mrpack из Modrinth в GitHub-релизы этого репозитория (Godlike-Bagheera/
 # wine-installer). Поэтому источник по умолчанию — ИСПРАВЛЕННЫЙ mrpack с
 # нашего GitHub; официальный FO v5.2.8 остаётся запасным вариантом.
+# ФАЙЛ НЕ ЗАКОММИЧЕН В РЕПОЗИТОРИЙ (см. .gitignore): починку выкладываешь
+# ты один раз в GitHub-релиз, пользователи получают её автоматически при
+# `fo` — вручную ничего менять не нужно. Локальный *.mrpack (в корне репо или
+# ~/wine-portable/) — только офлайн-кэш/переопределение, не обязательность.
 # Переопределение: WI_FO_MRPACK_URL — ссылка на свой mrpack; WI_FO_OWNER /
 # WI_FO_REPO — другой репозиторий-источник; WI_FO_VERSION — тег релиза
 # (для официального FO: v5.2.8).
@@ -351,6 +355,28 @@ FO_1201_PIN_TAG = os.environ.get("WI_FO_VERSION", "fo-5.2.8-fixed")
 FO_1201_MRPACK_URL = os.environ.get("WI_FO_MRPACK_URL", "").strip() or (
     f"https://github.com/{FO_MRPACK_OWNER}/{FO_MRPACK_REPO}/releases/"
     f"download/{FO_1201_PIN_TAG}/")
+
+
+def fo_mrpack_mirrors(url):
+    """Зеркала для mrpack/Luxium с github.com releases.
+
+    Порядок: 1) пользовательский WI_FO_MRPACK_MIRRORS ("url1,url2", {url}
+    подставляется вместо относительной части), 2) gh-прокси из settings.json
+    (gh_proxies()), 3) прямой адрес. Прокси решает проблему доступа к
+    GitHub из РФ без каких-либо ручных сборок. Не-github URL возвращается
+    как есть (один вариант).
+    """
+    direct = [("GitHub (прямой)", url)]
+    if not re.search(r"(?:^|//)(?:www\.)?github\.com/", url):
+        return direct
+    rel = re.sub(r"^https?://(?:www\.)?github\.com/", "", url)
+    out = []
+    raw = os.environ.get("WI_FO_MRPACK_MIRRORS", "")
+    for m in [x.strip() for x in raw.split(",") if x.strip()]:
+        out.append(("custom", m.format(url=url, rel=rel)
+                    if "{url}" in m or "{rel}" in m else m + rel))
+    out += [(name, prefix + url) for name, prefix in gh_proxies()]
+    return out + direct
 # Запасной вариант — оригинальный неремонтированный FO v5.2.8 с официального
 # GitHub (последний релиз FO для 1.20.1; ветки 13/14/15 — только 1.21+).
 FO_OFFICIAL_GITHUB_API = ("https://api.github.com/repos/"
@@ -364,9 +390,10 @@ FO_OFFICIAL_MRPACK_URL = (
 def find_local_mrpack():
     """Локальный .mrpack починенного FO: корень репо, затем кэш WINE_DIR.
 
-    Файл закоммичен в репозиторий (экспорт из Modrinth) — если он есть,
-    сборка ставится полностью офлайн, без GitHub/Modrinth. Свежие первыми;
-    битые zip-файлы пропускаются. Возвращает Path или None.
+    НЕ обязателен: обычный путь — скачивание из нашего GitHub-релиза через
+    gh-прокси. Если файл всё же лежит рядом (офлайн-машина или переопреде-
+    ление), сборка ставится полностью офлайн, без GitHub/Modrinth.
+    Свежие первыми; битые zip-файлы пропускаются. Возвращает Path или None.
     """
     for base in (REPO_ROOT, WINE_DIR):
         try:
@@ -405,6 +432,9 @@ LUXIUM_MC_SIDE = 47
 # константы — только дефолт/документация на случай, если JAR не читается.
 # ВАЖНО: проверено живым запросом к api.modrinth.com — id "xzK9D5Yv" отдаёт
 # 404 (это не Embeddium); правильный проект — slug "embeddium" / id "sk9rgfiA".
+# ВНИМАНИЕ: EMBEDDIUM_PROJECT_ID используется ТОЛЬКО в forge-пуле мода
+# (install_embeddium_mod, команда `ofps`). В Fabric-сборке FO его нет —
+# там рендер-бэкенд обеспечивает сам Luxium.
 EMBEDDIUM_PROJECT_ID = "sk9rgfiA"
 EMBEDDIUM_VERSIONS_API = f"https://api.modrinth.com/v2/project/{EMBEDDIUM_PROJECT_ID}/version"
 EMBEDDIUM_MIN_VERSION = "0.3.31"          # для Luxium 2.8.0-pre-alpha
@@ -422,6 +452,18 @@ def _ver_tuple(v):
     return tuple(int(x) for x in nums[:3]) or (0,)
 
 
+def _luxium_jar_candidates():
+    """Все локальные Luxium JAR (корень репо + кэш WINE_DIR), свежие первыми."""
+    cands = []
+    for base in (REPO_ROOT, WINE_DIR):
+        try:
+            if base.is_dir():
+                cands.extend(base.glob("*uxi*.jar"))
+        except Exception:
+            continue
+    return sorted(cands, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
 def luxium_required_deps():
     """Обязательные зависимости Luxium из META-INF/mods.toml локального JAR.
 
@@ -430,8 +472,8 @@ def luxium_required_deps():
     Хардкод-дефолт — {'embeddium': ('0.3.31', '0.4')} (Luxium 2.8.0-pre-alpha).
     """
     default = {"embeddium": (EMBEDDIUM_MIN_VERSION, "0.4")}
-    for jar in sorted(REPO_ROOT.glob("*uxi*.jar"),
-                      key=lambda p: p.stat().st_mtime, reverse=True):
+    # корень репо + кэш WINE_DIR (скачанный с GitHub-зеркала JAR), свежие первыми
+    for jar in _luxium_jar_candidates():
         try:
             if not zipfile.is_zipfile(jar):
                 continue
@@ -472,15 +514,14 @@ def embeddium_version_range():
 
 
 def _luxium_local_jar_paths():
-    """Локальные .jar Luxium в корне репо (рядом с wine.py), свежие первыми."""
+    """Локальные .jar Luxium (корень репо + кэш WINE_DIR), свежие первыми."""
     out = []
-    try:
-        for p in sorted(REPO_ROOT.glob("*uxi*.jar"),
-                        key=lambda p: p.stat().st_mtime, reverse=True):
+    for p in _luxium_jar_candidates():
+        try:
             if zipfile.is_zipfile(p):
                 out.append(p)
-    except Exception:
-        pass
+        except Exception:
+            pass
     return out
 
 

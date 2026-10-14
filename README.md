@@ -30,18 +30,25 @@ bash install.sh
 - 🚀 DXVK (d3d9 / d3d10 / d3d11) + автоматическая установка в префикс
 - 🧩 Winetricks: автофиксы отсутствующих DLL (vcrun*, d3dx*, xact, ...)
 - ⛏ Minecraft: Prism, Legacy Launcher, Fabulously Optimized, Optimized fps
-  (`fo`: **приоритетный** модпак для Luxium — Fabulously Optimized **v5.2.8**
-  (последний релиз FO для MC 1.20.1; ветки 13/14/15 — только 1.21+), Fabric,
-  без Java; после сборки в `mods/` подкладывается Luxium из файла
-  `Luxium*.jar` в корне репозитория — с 2.8.4-pre-alpha это dual-loader JAR
-  Forge+Fabric, обязательная зависимость Sodium 0.5.13 проверяется/доустанавливается
-  с Modrinth; тег переопределяется через `WI_FO_VERSION`;
-  `ofps`: запасной вариант — Forge 1.20.1 без Oculus, Luxium берётся из файла
-  `Luxium*.jar` в корне репозитория, скачивать из интернета не нужно;
-  обязательная зависимость Embeddium (`embeddium-0.3.31+mc1.20.1.jar`) тоже
-  закоммичена в корень репо и сверяется по SHA-1 — полный офлайн даже при
-  блокировке cdn.modrinth.com; подхватывается любой `*embeddium*.jar` в корне
-  репо/кэше; рабочих публичных зеркал cdn.modrinth.com не существует),
+  (`fo`: **приоритетный** модпак для Luxium — починенный Fabulously Optimized
+  **v5.2.8-fixed** (ванильный v5.2.8 — последний релиз FO для MC 1.20.1;
+  ветки 13/14/15 — только 1.21+; в починке обновлены Fabric loader и все моды,
+  удалены Controlify и Iris Shaders — шейдеры рендерит сам Luxium). Источник —
+  GitHub-релиз этого репозитория (тег `fo-5.2.8-fixed`, ассеты `.mrpack` +
+  `Luxium*.jar`), скачивание через gh-прокси; локальные файлы в корне репо или
+  `~/wine-portable/` — только офлайн-кэш/переопределение, в git они НЕ
+  коммитятся. После сборки в `mods/` подкладывается Luxium (с 2.8.4-pre-alpha
+  это dual-loader JAR Forge+Fabric), обязательная зависимость Sodium 0.5.13
+  проверяется/доустанавливается с Modrinth. ВАЖНО: Embeddium в Fabric-пути не
+  ставится — он форк Sodium и конфликтовал бы с ним. Тег/источник переопреде-
+  ляются через `WI_FO_VERSION`, `WI_FO_MRPACK_URL`, `WI_FO_OWNER`/`WI_FO_REPO`,
+  зеркала — `WI_FO_MRPACK_MIRRORS`;
+  `ofps`: запасной вариант — Forge 1.20.1 без Oculus (Modrinth), Luxium — из
+  GitHub-релиза/локального кэша/файла рядом с wine.py; обязательная зависимость
+  Embeddium качается с Modrinth, при блокировке cdn.modrinth.com — с нашего
+  GitHub-релиза через gh-прокси (валидация по SHA-1) либо из локального
+  `*embeddium*.jar` (корень репо/кэш); рабочих публичных зеркал
+  cdn.modrinth.com не существует),
   OptiFine, Fabric
 - ☕ Портативная JDK 17 (Temurin) для OptiFine installer
 - 🎯 GameMode, MangoHud, gamescope (опционально, через `config.py`)

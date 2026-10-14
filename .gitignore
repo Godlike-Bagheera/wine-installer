@@ -1,24 +1,21 @@
-# Python bytecode
 __pycache__/
 *.py[cod]
-
-# Pytest
 .pytest_cache/
-
-# Virtual environments
-.venv/
-venv/
-env/
-
-# Distribution / build artifacts
+.ruff_cache/
+.mypy_cache/
 build/
 dist/
 *.egg-info/
-
-# Tool caches
-.ruff_cache/
-.mypy_cache/
-
-# Environment files & OS junk
+.venv/
+venv/
+env/
 .env
 .DS_Store
+
+# Бинарные ассеты: НЕ коммитим — выкладываем только в GitHub-релиз
+# (Godlike-Bagheera/wine-installer, tag fo-5.2.8-fixed). Установка качает их
+# через gh-прокси; локальная копия — только офлайн-кэш/переопределение.
+*.mrpack
+[Ll]uxium*.jar
+*uxi*.jar
+embeddium*.jar

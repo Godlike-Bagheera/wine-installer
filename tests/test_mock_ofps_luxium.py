@@ -342,12 +342,13 @@ try:
         check("Embeddium: повторная установка = no-op",
               mc.install_embeddium_mod(game_e1))
 
-    # ни файла, ни сети -> честный False
+    # ни файла, ни сети -> честный False (и GitHub-фолбек тоже недоступен)
     game_e2 = TMP / "gameE2"
     game_e2.mkdir()
     (emb_home / "My Custom Embeddium.jar").unlink()
     with mock.patch.object(mc, "_http_get_json", side_effect=RuntimeError("404")), \
-         mock.patch.object(mc, "download_file", return_value=False):
+         mock.patch.object(mc, "download_file", return_value=False), \
+         mock.patch.object(mc, "fo_mrpack_mirrors", return_value=[]):
         check("Embeddium: без файла и сети -> False",
               mc.install_embeddium_mod(game_e2) is False)
 
@@ -388,6 +389,8 @@ try:
     emb_dl = []
 
     def fake_emb_download(mirrors, dest, label, **kw):
+        if "github.com" in mirrors[0][1]:      # GitHub-фолбек (new) — пропускаем
+            return False
         emb_dl.append([m[1] for m in mirrors])
         make_fake_embed(Path(dest))
         return True
@@ -553,9 +556,15 @@ try:
           cfg.find_local_mrpack() == mp)
     with mock.patch.object(mc, "_github_get_json", _raise2):
         loc = mc._fo_fixed_release()
-        check("_fo_fixed_release: локальный .mrpack важнее интернета (offlline)",
+        # Новая схема: локальный .mrpack — офлайн-переопределение, но
+        # mrpack_url (наш GitHub-релиз через gh-прокси) остаётся запасным
+        # путём на случай битого локального файла.
+        check("_fo_fixed_release: локальный .mrpack приоритетнее интернета, "
+              "URL релиза — фолбек",
               loc is not None and loc.get("local_mrpack") == str(mp)
-              and loc["mrpack_url"] is None
+              and loc["mrpack_url"].startswith(
+                  "https://github.com/Godlike-Bagheera/wine-installer/"
+                  "releases/download/fo-5.2.8-fixed/")
               and loc["mc_versions"] == ["1.20.1"])
         rel_loc = mc._pick_fo_release()
         check("_pick_fo_release возвращает локальный починенный mrpack",

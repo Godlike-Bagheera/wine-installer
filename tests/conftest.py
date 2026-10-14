@@ -57,6 +57,17 @@ def _discover_scripts():
     return sorted(glob.glob(str(TESTS_DIR / "test_*.py")))
 
 
+# Совместимость с pytest 9.x: там hookwrapper'ы deprecated и удалены, а
+# стандартный Python-сборщик может импортировать test_*.py раньше нашего
+# collect_file-хука. Импорт standalone-скрипта = выполнение кода верхнего
+# уровня в чужом HOME (ошибки collection). Единственный надёжный перехват
+# ДО импорта — pytest_collect_file ниже: он вызывается для каждого файла до
+# создания Module-коллектора, и возвращённый _NoCollect полностью заменяет
+# обычный сбор (pytest_pycollect_makemodule не определяем сознательно — см.
+# комментарий выше). Реальный запуск скриптов делает wrapper
+# test_standalone_scripts отдельными subprocess'ами со свежим fake-HOME.
+
+
 def pytest_collect_file(file_path, parent):
     """Отключает сбор standalone-скриптов стандартным Python-сборщиком.
 
