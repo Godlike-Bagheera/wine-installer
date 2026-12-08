@@ -5,16 +5,17 @@ import json
 import shutil
 import zipfile
 import subprocess
+import time
 import urllib.request
 import urllib.error
 import urllib.parse
 from pathlib import Path
-from modules import debug
+from modules import debug, state
 from modules.colors import ok, info, warn, err, hint, CYAN, YELLOW, MAGENTA, BOLD, RESET
 from modules.config import (
-    WINE_DIR, PRISM_DIR, PRISM_URL, WINE_PREFIX,
+    WINE_DIR, LOG_DIR, PRISM_DIR, PRISM_URL, WINE_PREFIX,
     FO_GITHUB_API, OPTIFINE_PAGE, FABRIC_META, FABRIC_MAVEN,
-    MOJANG_VERSION_MANIFEST, make_github_mirrors,
+    MOJANG_VERSION_MANIFEST, MOJANG_RESOURCES, make_github_mirrors,
     LEGACY_JAR_MIRRORS, LEGACY_JAR_MIN_SIZE,
     SYSTEM_TRUSTSTORE_PATHS, SYSTEM_TRUSTSTORE_PASSWORD,
     FABRIC_META_API, MAVEN_FABRIC, MAVEN_CENTRAL,
@@ -190,6 +191,32 @@ def _find_system_truststore():
     return None
 
 
+def _truststore_ok(path):
+    """Проверяет truststore через keytool -list (битый store ломает весь TLS)."""
+    try:
+        p = Path(path)
+        if not p.exists():
+            return False
+        keytool = shutil.which("keytool")
+        if not keytool:
+            _jb, jh, _st = find_java()
+            if jh:
+                kt = Path(jh) / "bin" / "keytool"
+                if kt.exists():
+                    keytool = str(kt)
+        if not keytool:
+            return False
+        r = subprocess.run(
+            [keytool, "-list", "-keystore", str(p),
+             "-storepass", SYSTEM_TRUSTSTORE_PASSWORD],
+            capture_output=True, text=True, timeout=30,
+        )
+        return r.returncode == 0
+    except Exception as e:
+        debug.dbg_exc(e, "_truststore_ok")
+        return False
+
+
 def _java_env_with_truststore():
     """Копирует env и добавляет JAVA_TOOL_OPTIONS с системным truststore.
 
@@ -203,7 +230,7 @@ def _java_env_with_truststore():
     """
     env = os.environ.copy()
     truststore = _find_system_truststore()
-    if truststore:
+    if truststore and _truststore_ok(truststore):
         opts = [
             f"-Djavax.net.ssl.trustStore={truststore}",
             f"-Djavax.net.ssl.trustStorePassword={SYSTEM_TRUSTSTORE_PASSWORD}",
@@ -214,6 +241,10 @@ def _java_env_with_truststore():
         if "javax.net.ssl.trustStore" not in existing:
             env["JAVA_TOOL_OPTIONS"] = (existing + " " + new_opts).strip()
         debug.dbg(f"JAVA_TOOL_OPTIONS={env['JAVA_TOOL_OPTIONS']}")
+    elif truststore:
+        warn(f"Системный truststore не прошёл проверку keytool: {truststore}")
+        hint("Битый store ломает весь TLS — использую cacerts JDK.")
+        hint("Диагностика и починка сети: mc-doctor")
     else:
         warn("Системный Java-truststore не найден — SSL может падать")
         hint("Проверь /etc/pki/ca-trust/extracted/java/cacerts")
@@ -328,6 +359,37 @@ def _find_local_legacy_jar():
     return None
 
 
+def _diagnose_legacy_log(p):
+    """По логу Legacy Launcher печатает точную причину сбоя и совет mc-doctor."""
+    try:
+        p = Path(p)
+        if not p.exists():
+            return
+        text = p.read_text(encoding="utf-8", errors="replace").lower()
+    except Exception as e:
+        debug.dbg_exc(e, "_diagnose_legacy_log")
+        return
+    found = False
+    if "pkix path building failed" in text or "unable to find valid certification path" in text:
+        warn("Причина: TLS — Java не доверяет сертификату сети (PKIX).")
+        hint("Сеть техникума подменяет TLS (MITM). Запусти: mc-doctor")
+        found = True
+    if "invalid keystore" in text or "keystore was tampered" in text or "password verification failed" in text:
+        warn("Причина: битый Java-truststore (invalid keystore).")
+        hint("Не форсируй системный store. Запусти: mc-doctor")
+        found = True
+    if "unknownhost" in text or "unknown host" in text:
+        warn("Причина: DNS — хост не резолвится (UnknownHost).")
+        hint("Возможно, хост заблокирован школьной сетью. Запусти: mc-doctor")
+        found = True
+    if "connectexception" in text or "connection refused" in text or "connect timed out" in text or "connection timed out" in text:
+        warn("Причина: соединение не установлено (ConnectException).")
+        hint("Хост/порт блокируется прокси. Запусти: mc-doctor")
+        found = True
+    if not found:
+        hint("Причина не распознана автоматически. Запусти: mc-doctor")
+
+
 def setup_legacy_portable():
     """Скачивает Legacy Launcher Portable .jar (если нужно) и запускает через Java.
 
@@ -390,26 +452,41 @@ def setup_legacy_portable():
     else:
         warn(f"Java: {java_status}")
 
-    # 5. Окружение с системным truststore
+    # 5. Окружение с системным truststore (только если он валиден)
     env = _java_env_with_truststore()
     truststore = _find_system_truststore()
-    if truststore:
+    if truststore and _truststore_ok(truststore):
         ok(f"SSL truststore: {truststore}")
+    # Починенный mc-doctor truststore имеет приоритет над системным.
+    fixed_ts = WINE_DIR / "mcdoctor" / "mc-truststore.jks"
+    if fixed_ts.exists():
+        env["JAVA_TOOL_OPTIONS"] = (
+            f"-Djavax.net.ssl.trustStore={fixed_ts} "
+            f"-Djavax.net.ssl.trustStorePassword={SYSTEM_TRUSTSTORE_PASSWORD} "
+            f"-Djavax.net.ssl.trustStoreType=JKS"
+        )
+        ok(f"SSL truststore (mc-doctor): {fixed_ts}")
     print()
 
-    # 6. Запуск (несколько попыток — bootstrap-джары иногда падают с кодом 1
-    #    при сетевом сбое на первой загрузке)
+    # 6. Запуск с логированием вывода в LOG_DIR/legacy_<stamp>.log
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
     MAX_LAUNCH_ATTEMPTS = 2
     rc = None
+    log_path = None
     for attempt in range(1, MAX_LAUNCH_ATTEMPTS + 1):
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        log_path = LOG_DIR / f"legacy_{stamp}.log"
         info(f"Запускаю Legacy Launcher Portable... (попытка {attempt})")
         hint("Закрой окно лаунчера КРЕСТИКОМ когда закончишь")
+        hint(f"Лог: {log_path}")
         print()
         try:
-            r = subprocess.run(
-                [java_bin, "-jar", str(jar_path)],
-                env=env, check=False,
-            )
+            with open(log_path, "w", encoding="utf-8", errors="replace") as logf:
+                r = subprocess.run(
+                    [java_bin, "-jar", str(jar_path)],
+                    env=env, check=False,
+                    stdout=logf, stderr=subprocess.STDOUT,
+                )
             rc = r.returncode
         except FileNotFoundError:
             debug.dbg(f"java_bin не найден: {java_bin}", "ERR")
@@ -423,9 +500,12 @@ def setup_legacy_portable():
 
         if rc == 0:
             ok("Legacy Launcher завершён")
+            hint(f"Лог: {log_path}")
             return True
 
         warn(f"Java завершилась с кодом {rc}")
+        hint(f"Лог: {log_path}")
+        _diagnose_legacy_log(log_path)
         if attempt < MAX_LAUNCH_ATTEMPTS:
             try:
                 again = input(f"{YELLOW}Попробовать ещё раз? [Y/n]: {RESET}").strip().lower()
@@ -436,11 +516,11 @@ def setup_legacy_portable():
                 break
 
     print()
-    info("Если в логе выше 'PKIX path building failed':")
-    hint("Сертификаты Минцифры не попали в Java-truststore.")
+    info("Если в логе 'PKIX path building failed' / 'invalid keystore':")
+    hint("Сертификаты Минцифры не попали в Java-truststore (или store битый).")
+    hint("Диагностика сети техникума и починка truststore: mc-doctor")
     hint("Проверь: ls -la /etc/pki/ca-trust/extracted/java/cacerts")
     hint("Если файла нет: sudo update-ca-trust")
-    hint("Если файл есть, но пустой: поставь CA Минцифры (см. README)")
     hint("Альтернатива: используй Prism Launcher (команда `prism`)")
     print()
     return False
@@ -649,6 +729,59 @@ def install_fabric_loader(game_dir, mc_version, loader_version, java_bin="java")
 #  ("сборки не знают куда встать / появляются ошибки").
 # ═══════════════════════════════════════════════════════════════════
 
+def prefetch_asset_objects(game_dir, mc_version):
+    """Префетч asset-объектов Mojang из assets/indexes/<id>.json.
+
+    Без объектов лаунчер пишет «не удалось подключиться» при первом запуске.
+    Качаем каждый object с MOJANG_RESOURCES+<hh>/<hash>; существующие с
+    совпадающим размером пропускаем. Флаг state.MC_PREFETCH_ASSETS.
+    """
+    if not getattr(state, "MC_PREFETCH_ASSETS", True):
+        return 0
+    game_dir = Path(game_dir)
+    idx_dir = game_dir / "assets" / "indexes"
+    if not idx_dir.is_dir():
+        return 0
+    idx_path = idx_dir / f"{mc_version}.json"
+    if not idx_path.exists():
+        idxs = sorted(idx_dir.glob("*.json"),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+        if not idxs:
+            return 0
+        idx_path = idxs[0]
+    try:
+        index = json.loads(idx_path.read_text(encoding="utf-8"))
+    except Exception as e:
+        debug.dbg_exc(e, "prefetch_assets/read_index")
+        return 0
+    objects = index.get("objects", {})
+    if not objects:
+        return 0
+    obj_root = game_dir / "assets" / "objects"
+    info(f"Префетч ресурсов Minecraft ({len(objects)} объектов)...")
+    got = 0
+    for name, meta in objects.items():
+        h = (meta or {}).get("hash")
+        size = (meta or {}).get("size", 0)
+        if not h or len(h) < 2:
+            continue
+        hh = h[:2]
+        dest = obj_root / hh / h
+        if dest.exists() and (size == 0 or dest.stat().st_size == size):
+            continue
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        url = MOJANG_RESOURCES + hh + "/" + h
+        try:
+            download_file([("Mojang", url)], dest, name, min_size_mb=0, silent=True)
+            if dest.exists() and (size == 0 or dest.stat().st_size == size):
+                got += 1
+        except Exception as e:
+            debug.dbg_exc(e, f"prefetch_assets/{name}")
+    if got:
+        ok(f"Ресурсы: скачано {got} объектов")
+    return got
+
+
 def finish_version_install(game_dir, mc_version, version_id):
     """Доводит установку до конца: скачивает client.jar Mojang,
     объединяет профиль загрузчика с манифестом Minecraft и кладёт
@@ -733,6 +866,11 @@ def finish_version_install(game_dir, mc_version, version_id):
     if not lp.exists():
         lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
         ok("Создан launcher_profiles.json")
+    # Префетч asset-объектов Mojang (иначе «не удалось подключиться»)
+    try:
+        prefetch_asset_objects(game_dir, mc_version)
+    except Exception as e:
+        debug.dbg_exc(e, "finish_version/prefetch_assets")
     return True
 
 

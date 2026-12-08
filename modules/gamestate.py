@@ -91,6 +91,11 @@ def stop_one(name, kill_after=5):
             stopped = True
     except Exception as e:
         debug.dbg(f"stop_one({name}): {e}")
+    try:
+        from modules import prefix
+        prefix.kill_wineserver(g.get("path"))
+    except Exception as e:
+        debug.dbg(f"stop_one/kill_wineserver({name}): {e}")
     _running.pop(name, None)
     return stopped
 

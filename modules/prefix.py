@@ -4,6 +4,7 @@ import os
 import re
 import time
 import subprocess
+import shutil
 from pathlib import Path
 from modules import debug, state
 from modules.colors import ok, info, err, BOLD, RESET
@@ -33,13 +34,56 @@ def get_wine_env(use_dxvk=True, exe_path=None):
     prefix = get_prefix_path(exe_path)
     env = os.environ.copy()
     env["WINEPREFIX"] = str(prefix)
-    if use_dxvk and DXVK_DIR.exists():
+    if use_dxvk and DXVK_DIR.exists() and vulkan_ok():
         env["WINEDLLOVERRIDES"] = DXVK_OVERRIDES
     if state.USE_DXVK_HUD:
         env["DXVK_HUD"] = "fps,frametimes,gpuload,devinfo"
     if state.USE_MANGOHUD:
         env["MANGOHUD"] = "1"
     return env
+
+
+def vulkan_ok():
+    """Есть ли рабочий Vulkan (vulkaninfo --summary). Кэш на сессию.
+
+    Нет утилиты vulkaninfo — НЕ блокируем DXVK (оптимистично): отсутствие
+    утилиты не доказывает отсутствие Vulkan. Явный отказ/нет устройств ->
+    False (DXVK-overrides не навязываются; игру чинит автофикс dxvk_off).
+    """
+    cached = getattr(vulkan_ok, "_cache", None)
+    if cached is not None:
+        return cached
+    result = True
+    exe = shutil.which("vulkaninfo")
+    if exe:
+        try:
+            r = subprocess.run([exe, "--summary"], capture_output=True,
+                               text=True, timeout=10)
+            out = (r.stdout or "") + (r.stderr or "")
+            result = (r.returncode == 0 and "deviceName" in out)
+        except Exception as e:
+            debug.dbg_exc(e, "vulkan_ok")
+            result = True
+    vulkan_ok._cache = result
+    return result
+
+
+def kill_wineserver(exe_path=None):
+    """Убивает wineserver префикса игры (иначе бутылка «занята» при автофиксе).
+
+    Тихо, если Wine не скачан. exe_path задаёт per-game префикс.
+    """
+    try:
+        if not WINE_BIN.exists():
+            return False
+        env = get_wine_env(use_dxvk=False, exe_path=exe_path)
+        subprocess.run([str(WINE_BIN), "wineserver", "-k"], env=env,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=15, check=False)
+        return True
+    except Exception as e:
+        debug.dbg(f"kill_wineserver: {e}")
+        return False
 
 
 def ensure_prefix(force_boot=False, exe_path=None):
@@ -157,6 +201,7 @@ def find_minecraft_dirs(limit=12):
     # 1) Прямые типовые пути
     direct = [
         HOME / ".minecraft",
+        HOME / ".tlauncher" / "legacy" / "Minecraft" / "game",
         WINE_PREFIX / "drive_c" / "users" / "stud" / ".minecraft",
         WINE_PREFIX / "drive_c" / "users" / "stud" / "AppData" / "Roaming" / ".minecraft",
         WINE_PREFIX / "drive_c" / "users" / "stud" / "AppData" / "Roaming" / ".tlauncher" / "legacy" / "Minecraft" / "game",

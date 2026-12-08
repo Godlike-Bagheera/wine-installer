@@ -2,6 +2,7 @@
 import os
 import sys
 import subprocess
+import re
 from pathlib import Path
 from modules import state, debug
 from modules.colors import (
@@ -36,6 +37,8 @@ from modules.gamemode import cmd_gamemode
 from modules.worlds import cmd_save_worlds, cmd_load_worlds, cmd_worlds_menu
 from modules.shaders import cmd_shaders
 from modules import gamestate
+from modules.mcdoctor import cmd_mc_doctor
+from modules import autofix
 from modules.prefix import get_wine_env
 from modules.wine import (
     download_wine, download_dxvk, create_runexe,
@@ -110,12 +113,14 @@ def print_help():
     print(f"  {CYAN}shaders{RESET}              — установить шейдер-пак (shaderpacks)")
     print(f"  {CYAN}shaders <URL>{RESET}       — пак по прямой ссылке (.zip)")
     print(f"  {CYAN}install-java{RESET}         — портативная JDK 17")
+    print(f"  {CYAN}mc-doctor{RESET}            — диагностика сети Minecraft (TLS/DNS)")
     print(f"{BOLD}── Миры (Диск D, RED OS) ─────────────────────────{RESET}")
     print(f"  {CYAN}worlds{RESET}              — меню миров (диск D)")
     print(f"  {CYAN}saveworlds{RESET}          — сохранить миры на Диск D")
     print(f"  {CYAN}loadworlds{RESET}          — загрузить миры с Диска D")
     print(f"{BOLD}── Утилиты ───────────────────────────────────────{RESET}")
     print(f"  {CYAN}fonts{RESET}               — corefonts")
+    print(f"  {CYAN}autofix{RESET}              — автопочинка последней игры по логу")
     print(f"  {CYAN}steamfix <имя.exe>{RESET} — заглушка steam_api.dll")
     print(f"  {CYAN}gamemode{RESET}            — GameMode вкл/выкл")
     print(f"  {CYAN}vulkan{RESET}              — проверка Vulkan")
@@ -189,6 +194,8 @@ COMMAND_REGISTRY = {
     "minecraft ofps": lambda a="": setup_optimized_fps(),
     "fo-autofix": lambda a="": cmd_fo_autofix(), "foautofix": lambda a="": cmd_fo_autofix(),
     "фо-автофикс": lambda a="": cmd_fo_autofix(), "автофикс": lambda a="": cmd_fo_autofix(),
+    "mc-doctor": lambda a="": cmd_mc_doctor(), "mcdoctor": lambda a="": cmd_mc_doctor(),
+    "autofix": lambda a="": _cmd_autofix(), "автофиксигр": lambda a="": _cmd_autofix(),
     "optifine": lambda a="": setup_optifine(), "оф": lambda a="": setup_optifine(),
     "майнкрафт optifine": lambda a="": setup_optifine(),
     "minecraft optifine": lambda a="": setup_optifine(),
@@ -235,6 +242,34 @@ def _cmd_quiet():
     s["quiet_mode"] = state.QUIET_MODE
     save_settings(s)
     ok(f"Тихий режим {'вкл' if state.QUIET_MODE else 'выкл'}")
+
+
+def _cmd_autofix(a=""):
+    from modules.settings import load_history
+    from modules.config import LOG_DIR
+    data = load_history()
+    last = data.get("last_game")
+    if not last:
+        warn("Нет истории запусков — нечего чинить.")
+        hint("Запусти игру, затем: autofix")
+        return
+    exe = Path(last)
+    stem = re.sub(r"[^\w\-]", "_", exe.stem)[:40]
+    logs = []
+    if LOG_DIR.exists():
+        logs = sorted(LOG_DIR.glob(f"{stem}_*.log"),
+                      key=lambda p: p.stat().st_mtime, reverse=True)
+    if not logs:
+        warn(f"Лог для {exe.name} не найден — запусти игру заново.")
+        return
+    log_path = logs[0]
+    info(f"План автофикса по логу: {log_path}")
+    plan = autofix.plan_from_log(log_path)
+    if not (plan.get("verbs") or plan.get("dxvk_off") or plan.get("wine_alt")):
+        ok("В логе нет известных проблем — автофикс не требуется.")
+        return
+    autofix.apply_plan(exe, plan)
+    ok("Фиксы применены. Перезапусти игру (или !!).")
 
 
 def _cmd_stopgame(a=""):

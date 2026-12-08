@@ -301,14 +301,15 @@ def _tts_say(text):
         subprocess.Popen([spd, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
         debug.dbg_exc(e, "launcher")
-def _build_cmd(path, use_gm):
+def _build_cmd(path, use_gm, wine_bin=None):
+    wb = str(wine_bin or WINE_BIN)
     suffix = path.suffix.lower()
     if suffix == ".lnk":
-        base_cmd = [str(WINE_BIN), "start", "/unix", str(path)]
+        base_cmd = [wb, "start", "/unix", str(path)]
     elif suffix == ".msi":
-        base_cmd = [str(WINE_BIN), "msiexec", "/i", str(path)]
+        base_cmd = [wb, "msiexec", "/i", str(path)]
     else:
-        base_cmd = [str(WINE_BIN), str(path)]
+        base_cmd = [wb, str(path)]
 
     if use_gm:
         base_cmd = ["gamemoderun"] + base_cmd
@@ -340,6 +341,12 @@ def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
              f"(код {rc}).")
         hint(f"Лог: {log_path}")
         _tts_say(f"{path.stem} завершилась с ошибкой")
+        if getattr(state, "AUTOFIX_GAMES", False):
+            try:
+                from modules import autofix
+                autofix.try_autofix(path, log_path)
+            except Exception as e:
+                debug.dbg_exc(e, "_finalize_game/autofix")
 
 
 def _watch_game(proc, logf, path, name, log_path, start_time):
@@ -481,15 +488,23 @@ def launch(path, engine=None):
     hint(f"Лог: {log_path}")
     if not ensure_prefix(exe_path=path):
         warn("Префикс не готов")
-    from modules.config import DXVK_DIR
+    from modules.config import DXVK_DIR, WINE_ALT_BIN
+    from modules import autofix
+    fixes = autofix.get_fixes(path)
+    dxvk_off = bool(fixes.get("dxvk_off"))
+    wine_alt = bool(fixes.get("wine_alt"))
     prefix = get_wine_env(exe_path=path)["WINEPREFIX"]
-    if DXVK_DIR.exists() and (Path(prefix) / "drive_c" / "windows" / "system32").exists():
+    if not dxvk_off and DXVK_DIR.exists() and (Path(prefix) / "drive_c" / "windows" / "system32").exists():
         install_dxvk_to_wine(exe_path=path)
+    if dxvk_off:
+        info("DXVK отключён для этой игры (автофикс: нет Vulkan)")
+    if wine_alt:
+        info(f"Wine Staging для этой игры (автофикс: page fault): {WINE_ALT_BIN.name}")
     print()
     _tts_say(f"Запускаю {path.stem}")
 
-    wine_env = get_wine_env(exe_path=path)
-    cmd = _build_cmd(path, use_gm)
+    wine_env = get_wine_env(use_dxvk=not dxvk_off, exe_path=path)
+    cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None))
     debug.dbg(f"Launch: {cmd}")
     start_time = time.time()
     try:

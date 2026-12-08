@@ -137,6 +137,8 @@ SETTINGS_FILE = WINE_DIR / "settings.json"
 reload_user_settings()
 
 WINE_BIN = WINE_DIR / "wine.AppImage"
+# Альтернативная сборка Wine (staging) — фоллбэк при page fault в stable WOW64.
+WINE_ALT_BIN = WINE_DIR / "wine-staging.AppImage"
 RUNEXE = WINE_DIR / "runexe"
 DXVK_DIR = WINE_DIR / "dxvk"
 WINETRICKS_BIN = BIN_DIR / "winetricks"
@@ -203,6 +205,8 @@ DEFAULT_SETTINGS = {
     "use_tts_notify": False,
     "use_per_game_prefix": False,
     "log_keep_days": 30,
+    "autofix_games": True,
+    "mc_prefetch_assets": True,
 }
 
 # ---------- КОМАНДЫ ----------
@@ -215,7 +219,7 @@ EXPECTED_COMMANDS = [
     "export", "gpu-temp", "freegames",
     "worlds", "saveworlds", "loadworlds",
     "gamestatus", "stopgame", "waitgame", "games", "shaders",
-    "fo-autofix",
+    "fo-autofix", "mc-doctor", "autofix",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------
@@ -243,6 +247,13 @@ WINE_MIRRORS = [
     ("ghproxy.cc",       "https://ghproxy.cc/https://github.com/mmtrt/WINE_AppImage/releases/download/continuous-stable/wine-stable_11.0-x86_64.AppImage"),
     ("gh.llkk.cc",       "https://gh.llkk.cc/https://github.com/mmtrt/WINE_AppImage/releases/download/continuous-stable/wine-stable_11.0-x86_64.AppImage"),
     ("GitHub (прямой)",  "https://github.com/mmtrt/WINE_AppImage/releases/download/continuous-stable/wine-stable_11.0-x86_64.AppImage"),
+]
+
+# Wine Staging (continuous-staging) — автофикс wine_alt при unhandled page fault.
+WINE_ALT_MIRRORS = [
+    ("ghfast.top",       "https://ghfast.top/https://github.com/mmtrt/WINE_AppImage/releases/download/continuous-staging/wine-staging_11.21-x86_64.AppImage"),
+    ("ghproxy.net",      "https://ghproxy.net/https://github.com/mmtrt/WINE_AppImage/releases/download/continuous-staging/wine-staging_11.21-x86_64.AppImage"),
+    ("GitHub (прямой)",  "https://github.com/mmtrt/WINE_AppImage/releases/download/continuous-staging/wine-staging_11.21-x86_64.AppImage"),
 ]
 
 DXVK_VERSIONS = ["v2.4.1", "v2.3.1", "v2.4", "v2.3"]

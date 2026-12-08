@@ -725,7 +725,7 @@ try:
 except Exception:
     have_live = False
 if have_live:
-    game_f3 = TMP / "game_fo3"
+    game_f3 = TMP / "game_fo4"
     game_f3.mkdir()
     cache3 = TMP / "cache3"
     cache3.mkdir(exist_ok=True)   # download_file сам создаёт WINE_DIR — папка могла появиться ранее

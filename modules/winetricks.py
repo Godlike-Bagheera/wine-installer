@@ -163,7 +163,7 @@ def install_via_winetricks(pkgs, already_installed, exe_path=None):
         already_installed.update(to_install)
         return True
     warn(f"winetricks код {proc.returncode}")
-    already_installed.update(to_install)
+    # Неудача НЕ запоминается как успех (иначе фикс не повторится).
     return False
 
 
