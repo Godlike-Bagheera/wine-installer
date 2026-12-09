@@ -54,18 +54,42 @@ def vulkan_ok():
     if cached is not None:
         return cached
     result = True
+    summary = None
     exe = shutil.which("vulkaninfo")
     if exe:
         try:
             r = subprocess.run([exe, "--summary"], capture_output=True,
                                text=True, timeout=10)
             out = (r.stdout or "") + (r.stderr or "")
+            summary = out
             result = (r.returncode == 0 and "deviceName" in out)
         except Exception as e:
             debug.dbg_exc(e, "vulkan_ok")
             result = True
     vulkan_ok._cache = result
+    vulkan_ok._summary = summary
     return result
+
+
+def vulkan_api_version():
+    """Максимальная версия Vulkan API из vulkaninfo --summary: (major, minor).
+
+    None — версия неизвестна (нет vulkaninfo/не распарсилась). Кэш общий
+    с vulkan_ok() (один вызов vulkaninfo на сессию)."""
+    vulkan_ok()  # прогревает кэш и _summary
+    out = getattr(vulkan_ok, "_summary", None)
+    if not out:
+        return None
+    vers = re.findall(r"apiVersion\s*=\s*(\d+)\.(\d+)", out)
+    if not vers:
+        return None
+    return max((int(a), int(b)) for a, b in vers)
+
+
+def dxvk_legacy_needed():
+    """Vulkan есть, но старее 1.3 → DXVK 2.x не заведётся, нужен 1.10.3."""
+    v = vulkan_api_version()
+    return v is not None and v < (1, 3)
 
 
 def kill_wineserver(exe_path=None):

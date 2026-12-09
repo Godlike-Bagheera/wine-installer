@@ -28,10 +28,7 @@ def load_mirror_cache():
 def save_mirror_cache(cache):
     try:
         import json
-        CACHE_FILE.write_text(
-            json.dumps(cache, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        state.atomic_write_text(CACHE_FILE, json.dumps(cache, ensure_ascii=False, indent=2))
     except Exception as e:
         debug.dbg_exc(e, "download")
 def sort_mirrors_by_cache(mirrors):

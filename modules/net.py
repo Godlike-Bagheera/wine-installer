@@ -71,6 +71,16 @@ def _build_ctx(insecure):
             ctx.load_verify_locations(capath=_CA_CERT_DIR)
         except Exception:
             pass
+    # Корень MITM-прокси, сохранённый mc-doctor (mcdoctor/mitm-root.pem):
+    # если сеть техникума подменяет TLS, а корня нет в системном store,
+    # Python-загрузки тоже начинают доверять прокси — без WI_INSECURE_SSL=1.
+    try:
+        from modules.config import WINE_DIR
+        pem = WINE_DIR / "mcdoctor" / "mitm-root.pem"
+        if pem.is_file():
+            ctx.load_verify_locations(cafile=str(pem))
+    except Exception as e:
+        _warn(f"mitm-root.pem не загружен: {e}")
     return ctx
 
 
@@ -95,6 +105,12 @@ def ssl_ctx(insecure=False):
     if key not in _ctx_cache:
         _ctx_cache[key] = _build_ctx(insecure)
     return _ctx_cache[key]
+
+
+def invalidate_ctx_cache():
+    """Сбросить кэш строгого контекста (mc-doctor сохранил новый корень)."""
+    if isinstance(_ctx_cache, dict):
+        _ctx_cache.pop("strict", None)
 
 
 def is_insecure():

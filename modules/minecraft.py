@@ -871,6 +871,12 @@ def finish_version_install(game_dir, mc_version, version_id):
         prefetch_asset_objects(game_dir, mc_version)
     except Exception as e:
         debug.dbg_exc(e, "finish_version/prefetch_assets")
+    # MC 1.20.5+ требует Java 21 (на 17 игра крашится при старте)
+    try:
+        from modules.java import ensure_java_for_mc
+        ensure_java_for_mc(mc_version)
+    except Exception as e:
+        debug.dbg_exc(e, "finish_version/java21")
     return True
 
 

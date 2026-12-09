@@ -258,6 +258,10 @@ WINE_ALT_MIRRORS = [
 
 DXVK_VERSIONS = ["v2.4.1", "v2.3.1", "v2.4", "v2.3"]
 
+# DXVK 2.x требует Vulkan 1.3. На старом Mesa (RED OS, Intel iGPU) Vulkan
+# есть, но только 1.1/1.2 — для него подходит последняя ветка 1.x (Vulkan 1.1).
+DXVK_LEGACY_VERSION = "v1.10.3"
+
 WINETRICKS_MIRRORS = [
     ("ghfast.top",                "https://ghfast.top/https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"),
     ("ghproxy.net",               "https://ghproxy.net/https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"),
@@ -280,6 +284,15 @@ JDK_MIRRORS = [
     ("gh-proxy.com",     "https://gh-proxy.com/https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_linux_hotspot_17.0.13_11.tar.gz"),
     ("gh.llkk.cc",       "https://gh.llkk.cc/https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_linux_hotspot_17.0.13_11.tar.gz"),
     ("GitHub (прямой)",  "https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.13%2B11/OpenJDK17U-jdk_x64_linux_hotspot_17.0.13_11.tar.gz"),
+]
+
+# Temurin 21 — для Minecraft 1.20.5+ (на Java 17 новые версии крашатся).
+JDK21_MIRRORS = [
+    ("ghfast.top",       "https://ghfast.top/https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz"),
+    ("ghproxy.net",      "https://ghproxy.net/https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz"),
+    ("gh-proxy.com",     "https://gh-proxy.com/https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz"),
+    ("gh.llkk.cc",       "https://gh.llkk.cc/https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz"),
+    ("GitHub (прямой)",  "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.5%2B11/OpenJDK21U-jdk_x64_linux_hotspot_21.0.5_11.tar.gz"),
 ]
 
 PRISM_URL = "https://github.com/PrismLauncher/PrismLauncher/releases/download/11.0.3/PrismLauncher-Linux-Qt6-Portable-11.0.3.tar.gz"
@@ -626,8 +639,12 @@ MOJANG_RESOURCES = "https://resources.download.minecraft.net/"
 
 
 def _gh_mirror_list(base_url, direct_name="GitHub (прямой)"):
-    """base_url + прокси-зеркала из gh_proxies() (+ прямой адрес в конце)."""
-    return gh_proxies() + [(direct_name, base_url)]
+    """base_url + прокси-зеркала из gh_proxies() (+ прямой адрес в конце).
+
+    Префикс прокси ОБЁРТЫВАЕТ полный URL файла (prefix + base_url). Раньше
+    возвращались голые префиксы: download_file качал HTML-глажную прокси
+    вместо архива, и в сети с блокировкой GitHub DXVK не скачивался вовсе."""
+    return [(name, f"{prefix}{base_url}") for name, prefix in gh_proxies()] + [(direct_name, base_url)]
 
 
 def make_github_mirrors(url):

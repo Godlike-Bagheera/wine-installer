@@ -27,3 +27,23 @@ MC_PREFETCH_ASSETS = True
 # Счётчики для slow-mode в download.py
 slow_mirror_count = 0
 slow_mode_active = False
+
+
+def atomic_write_text(path, text):
+    """Атомарная запись текста: tmp-файл рядом + os.replace.
+
+    Защита settings/history/gamefixes/mirror-cache от повреждения при
+    выключении питания посреди записи: файл либо старый, либо новый."""
+    from pathlib import Path
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, p)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass

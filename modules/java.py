@@ -1,10 +1,11 @@
-"""Поиск и установка портативной JDK 17."""
+"""Поиск и установка портативной JDK 17/21."""
 import os
+import re
 import subprocess
 from pathlib import Path
 from modules import debug, net
 from modules.colors import ok, info, warn, err, hint, MAGENTA, BOLD, RESET
-from modules.config import JAVA_DIR, JDK_MIRRORS
+from modules.config import JAVA_DIR, JDK_MIRRORS, JDK21_MIRRORS
 from modules.download import download_file
 
 
@@ -52,15 +53,20 @@ def find_java():
     return None, None, "не найдена"
 
 
-def install_portable_java():
-    info(f"{BOLD}Установка портативной JDK 17 (Temurin){RESET}")
+def install_portable_java(major=17):
+    """Ставит портативную Temurin JDK указанного major (17 или 21).
+
+    major=21 — для Minecraft 1.20.5+; каталог общий (~/java), распаковка
+    даёт jdk-21.* рядом с jdk-17.* — старые версии MC продолжают работать."""
+    mirrors = JDK21_MIRRORS if major == 21 else JDK_MIRRORS
+    info(f"{BOLD}Установка портативной JDK {major} (Temurin){RESET}")
     JAVA_DIR.mkdir(parents=True, exist_ok=True)
-    for jdk in JAVA_DIR.glob("jdk-*"):
+    for jdk in JAVA_DIR.glob(f"jdk-{major}*"):
         if _check_jdk(jdk):
             ok(f"JDK уже есть: {jdk}")
             return True
-    archive = JAVA_DIR / "jdk17.tar.gz"
-    if not download_file(JDK_MIRRORS, archive, "JDK 17", min_size_mb=50):
+    archive = JAVA_DIR / f"jdk{major}.tar.gz"
+    if not download_file(mirrors, archive, f"JDK {major}", min_size_mb=50):
         err("Не удалось скачать JDK")
         return False
     info("Распаковываю...")
@@ -71,13 +77,62 @@ def install_portable_java():
         debug.dbg_exc(e, "install_portable_java/extract")
         err(f"Распаковка: {e}")
         return False
-    for jdk in JAVA_DIR.glob("jdk-*"):
+    for jdk in JAVA_DIR.glob(f"jdk-{major}*"):
         if _check_jdk(jdk):
             ok(f"JDK установлена: {jdk}")
             hint(f"Java: {jdk}/bin/java")
             return True
     err("JDK распакована, но не прошла проверку")
     return False
+
+
+def mc_java_major(mc_version):
+    """Какая Java нужна версии MC: 21 (1.20.5+), 17 (1.17–1.20.4), 8 (старые).
+
+    None — версия не распознана (снапшот/модпак): ничего не форсируем."""
+    m = re.match(r"^1\.(\d+)(?:\.(\d+))?$", str(mc_version or ""))
+    if not m:
+        return None
+    minor = int(m.group(1))
+    patch = int(m.group(2) or 0)
+    if minor > 20 or (minor == 20 and patch >= 5):
+        return 21
+    if minor >= 17:
+        return 17
+    return 8
+
+
+def find_java_for(major):
+    """Портативная JDK конкретного major из JAVA_DIR: (bin, home, статус)."""
+    if JAVA_DIR.exists():
+        for jdk in JAVA_DIR.glob(f"jdk-{major}*"):
+            if _check_jdk(jdk):
+                return str(jdk / "bin" / "java"), str(jdk), "OK (портативная)"
+    return None, None, "не найдена"
+
+
+def ensure_java_for_mc(mc_version):
+    """MC 1.20.5+ требует Java 21: ставит портативную JDK 21, если её нет.
+
+    Никогда не роняет установку игры — только предупреждает и подсказывает
+    путь, который надо выбрать в настройках Java у LL/Prism."""
+    try:
+        if mc_java_major(mc_version) != 21:
+            return None
+        _jb, jh, _st = find_java_for(21)
+        if jh:
+            return jh
+        info(f"Minecraft {mc_version} требует Java 21 — ставлю портативную JDK 21...")
+        if install_portable_java(21):
+            _jb, jh, _st = find_java_for(21)
+            if jh:
+                hint(f"В настройках лаунчера (раздел Java) укажи: {jh}/bin/java")
+                return jh
+        warn("JDK 21 не скачалась — новые версии MC могут не запуститься")
+        return None
+    except Exception as e:
+        debug.dbg_exc(e, "ensure_java_for_mc")
+        return None
 
 
 def cmd_install_java():

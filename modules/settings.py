@@ -25,10 +25,8 @@ def load_settings():
 def save_settings(data):
     try:
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS_FILE.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        state.atomic_write_text(
+            SETTINGS_FILE, json.dumps(data, ensure_ascii=False, indent=2))
         # gh_proxies()/log_keep_days из config читают кэш overrides — обновляем
         from modules import config
         config.reload_user_settings()
@@ -71,10 +69,8 @@ def load_history():
 
 def save_history(data):
     try:
-        HISTORY_FILE.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
+        state.atomic_write_text(
+            HISTORY_FILE, json.dumps(data, ensure_ascii=False, indent=2))
     except Exception as e:
         debug.dbg_exc(e, "settings")
 def update_history(exe_path, status=None, duration=None):

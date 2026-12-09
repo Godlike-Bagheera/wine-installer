@@ -7,7 +7,7 @@
 import re
 import json
 from pathlib import Path
-from modules import debug
+from modules import debug, state
 from modules.colors import ok, info, warn, fix
 from modules.config import WINE_DIR, WINE_ALT_BIN, WINE_ALT_MIRRORS
 from modules.download import download_file
@@ -49,7 +49,7 @@ def _load_all():
 def _save_all(data):
     try:
         WINE_DIR.mkdir(parents=True, exist_ok=True)
-        GAMEFIXES_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        state.atomic_write_text(GAMEFIXES_FILE, json.dumps(data, ensure_ascii=False, indent=2))
     except Exception as e:
         debug.dbg_exc(e, "autofix/save")
 

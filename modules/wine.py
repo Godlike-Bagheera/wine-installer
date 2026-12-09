@@ -4,7 +4,7 @@ from modules import debug
 from modules.colors import ok, info, CYAN, RESET
 from modules.config import (
     WINE_DIR, WINE_BIN, RUNEXE, DXVK_DIR, DXVK_VERSIONS, DXVK_OVERRIDES,
-    WINE_MIRRORS, WINE_PREFIX, make_dxvk_mirrors,
+    WINE_MIRRORS, WINE_PREFIX, make_dxvk_mirrors, DXVK_LEGACY_VERSION,
 )
 from modules import net
 from modules.download import download_file
@@ -37,7 +37,16 @@ def download_dxvk(silent=False):
         info("Скачиваю DXVK...\n")
     dxvk_archive = WINE_DIR / "dxvk.tar.gz"
     success = False
-    for version in DXVK_VERSIONS:
+    versions = list(DXVK_VERSIONS)
+    # Vulkan < 1.3 (старый Mesa): DXVK 2.x упадёт на vkCreateInstance —
+    # сначала пробуем совместимую ветку 1.10.3 (Vulkan 1.1).
+    from modules import prefix
+    if prefix.dxvk_legacy_needed():
+        versions.insert(0, DXVK_LEGACY_VERSION)
+        if not silent:
+            v = prefix.vulkan_api_version()
+            info(f"Vulkan {v[0]}.{v[1]} — пробую DXVK {DXVK_LEGACY_VERSION} (совместим со старым Mesa)")
+    for version in versions:
         if not silent:
             info(f"{CYAN}Пробую {version}{RESET}")
         mirrors = make_dxvk_mirrors(version)

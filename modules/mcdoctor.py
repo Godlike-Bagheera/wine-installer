@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from modules import debug
+from modules import debug, net, state
 from modules.colors import ok, info, warn, err, hint, CYAN, BOLD, RESET
 from modules.config import WINE_DIR, SYSTEM_TRUSTSTORE_PASSWORD
 from modules.download import open_checked
@@ -141,7 +141,9 @@ def build_fixed_truststore(host):
         out_dir = WINE_DIR / "mcdoctor"
         out_dir.mkdir(parents=True, exist_ok=True)
         pem_path = out_dir / "mitm-root.pem"
-        pem_path.write_text(pem, encoding="utf-8")
+        state.atomic_write_text(pem_path, pem)
+        net.invalidate_ctx_cache()
+        ok(f"Корень прокси сохранён: {pem_path} — Python-загрузки тоже доверяют сети")
         dest = out_dir / "mc-truststore.jks"
         shutil.copy2(cacerts, dest)
         r = subprocess.run(
@@ -202,6 +204,7 @@ def cmd_mc_doctor():
                 f"-Djavax.net.ssl.trustStoreType=JKS"
             )
             hint("JAVA_TOOL_OPTIONS выставлен. Перезапусти legacy — он подхватит store.")
+            hint("Python-загрузки доверяют корню прокси через mcdoctor/mitm-root.pem.")
         else:
             err("Не собрать truststore. Положи корень прокси в доверие системы.")
             hint("Крайний вариант: WI_INSECURE_SSL=1 (небезопасно, см. README)")
