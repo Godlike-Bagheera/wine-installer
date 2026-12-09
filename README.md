@@ -5,14 +5,7 @@
 
 ## Установка
 
-**GitFlic (основной):**
-```bash
-git clone https://gitflic.ru/project/guroo/wine-installer.git
-cd wine-installer
-python3 wine.py
-```
-
-**GitHub (зеркало):**
+**GitHub:**
 ```bash
 git clone https://github.com/Godlike-Bagheera/wine-installer.git
 cd wine-installer
