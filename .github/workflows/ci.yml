@@ -50,3 +50,4 @@ jobs:
           python tests/test_batch2_fixes.py
           python tests/test_batch3_fixes.py
           python tests/test_batch4_fixes.py
+          python tests/test_smooth.py

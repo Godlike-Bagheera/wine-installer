@@ -19,6 +19,7 @@ from modules.config import (
     SUPPORTED_EXT, OK_RUN_SECONDS,
 )
 from modules.prefix import ensure_prefix, get_wine_env
+from modules.smooth import smooth_env, pre_launch, post_launch
 from modules.wine import install_dxvk_to_wine
 from modules.winetricks import (
     detect_missing_libs, filter_line,
@@ -325,6 +326,7 @@ def _build_cmd(path, use_gm, wine_bin=None):
 def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
     """Вызывается из фонового потока когда игра завершилась."""
     gamestate.unregister(name)
+    post_launch()
     _taken_names.discard(name)
     duration = time.time() - start_time
     # ok если игра прожила достаточно долго; ранний выход с кодом 0 — тоже падение
@@ -503,7 +505,8 @@ def launch(path, engine=None):
     print()
     _tts_say(f"Запускаю {path.stem}")
 
-    wine_env = get_wine_env(use_dxvk=not dxvk_off, exe_path=path)
+    wine_env = smooth_env(use_dxvk=not dxvk_off, exe_path=path)
+    pre_launch()
     cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None))
     debug.dbg(f"Launch: {cmd}")
     start_time = time.time()

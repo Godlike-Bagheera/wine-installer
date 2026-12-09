@@ -222,6 +222,7 @@ EXPECTED_COMMANDS = [
     "gamestatus", "stopgame", "waitgame", "games", "shaders",
     "fo-autofix", "mc-doctor", "autofix",
     "selfupdate", "cleanup", "mc-server",
+    "smooth", "game-doctor",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------
