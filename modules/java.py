@@ -69,6 +69,25 @@ def install_portable_java(major=17):
     if not download_file(mirrors, archive, f"JDK {major}", min_size_mb=50):
         err("Не удалось скачать JDK")
         return False
+    # SHA-256 (Adoptium публикует <asset>.sha256.txt). Best-effort: хеш недоступен
+    # — пропускаем; подтверждённое несовпадение — удаляем битый архив.
+    try:
+        from modules.download import download_sha256_text, parse_sha256
+        from modules.hash_utils import verify_sha256
+        orig_name = mirrors[0][1].rsplit("/", 1)[-1]
+        text = download_sha256_text([(n, u + ".sha256.txt") for n, u in mirrors])
+        expected = parse_sha256(text, orig_name)
+        if expected and not verify_sha256(archive, expected)[0]:
+            err("SHA-256 JDK не совпал — удаляю битый архив")
+            try:
+                archive.unlink()
+            except OSError:
+                pass
+            return False
+        if expected:
+            ok("SHA-256 JDK проверен")
+    except Exception as e:
+        debug.dbg_exc(e, "install_portable_java/sha256")
     info("Распаковываю...")
     try:
         net.safe_extract_tar(archive, JAVA_DIR)

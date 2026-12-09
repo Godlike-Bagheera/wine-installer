@@ -782,6 +782,84 @@ def prefetch_asset_objects(game_dir, mc_version):
     return got
 
 
+def _lib_for_linux(lib):
+    """Применима ли библиотека к Linux (правила Mojang rules/os)."""
+    rules = lib.get("rules")
+    if not rules:
+        return True
+    allowed = False
+    for r in rules:
+        os_req = r.get("os") or {}
+        name = os_req.get("name")
+        if name and name != "linux":
+            continue
+        allowed = (r.get("action") == "allow")
+    return allowed
+
+
+def _prefetch_lib_artifact(game_dir, art):
+    """Качает один артефакт библиотеки в libraries/ с SHA-1 проверкой.
+
+    True — скачан и проверен; False — уже на месте/пропущен/сбой."""
+    rel = art.get("path")
+    url = art.get("url")
+    if not rel or not url:
+        return False
+    dest = game_dir / "libraries" / rel
+    size = art.get("size", 0)
+    sha1 = art.get("sha1")
+    if dest.exists() and (size == 0 or dest.stat().st_size == size):
+        if not sha1 or verify_sha1(dest, sha1)[0]:
+            return False
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        download_file([("Mojang", url)], dest, Path(rel).name, min_size_mb=0, silent=True)
+    except Exception as e:
+        debug.dbg_exc(e, "prefetch_libs/download")
+        return False
+    if not dest.exists():
+        return False
+    if size and dest.stat().st_size != size:
+        return False
+    if sha1 and not verify_sha1(dest, sha1)[0]:
+        debug.dbg(f"prefetch_libs: SHA-1 не совпал {rel}")
+        try:
+            dest.unlink()
+        except OSError:
+            pass
+        return False
+    return True
+
+
+def prefetch_libraries(game_dir, vm):
+    """Префетч библиотек Minecraft (libraries/) из version JSON.
+
+    Без них лаунчер тянет их сам при первом запуске — и если хост заблокирован,
+    снова «не удалось подключиться». Качаем artifact + natives-linux, SHA-1
+    из манифеста. Флаг state.MC_PREFETCH_LIBS. Best-effort."""
+    if not getattr(state, "MC_PREFETCH_LIBS", True):
+        return 0
+    game_dir = Path(game_dir)
+    libs = vm.get("libraries", []) or []
+    if not libs:
+        return 0
+    info(f"Префетч библиотек Minecraft ({len(libs)})...")
+    got = 0
+    for lib in libs:
+        if not _lib_for_linux(lib):
+            continue
+        dl = lib.get("downloads", {}) or {}
+        art = dl.get("artifact")
+        if art and _prefetch_lib_artifact(game_dir, art):
+            got += 1
+        for key, nat in (dl.get("classifiers") or {}).items():
+            if key == "natives-linux" and nat and _prefetch_lib_artifact(game_dir, nat):
+                got += 1
+    if got:
+        ok(f"Библиотеки: скачано {got}")
+    return got
+
+
 def finish_version_install(game_dir, mc_version, version_id):
     """Доводит установку до конца: скачивает client.jar Mojang,
     объединяет профиль загрузчика с манифестом Minecraft и кладёт
@@ -871,6 +949,11 @@ def finish_version_install(game_dir, mc_version, version_id):
         prefetch_asset_objects(game_dir, mc_version)
     except Exception as e:
         debug.dbg_exc(e, "finish_version/prefetch_assets")
+    # Префетч библиотек (artifact + natives-linux) с SHA-1 из манифеста
+    try:
+        prefetch_libraries(game_dir, vm)
+    except Exception as e:
+        debug.dbg_exc(e, "finish_version/prefetch_libs")
     # MC 1.20.5+ требует Java 21 (на 17 игра крашится при старте)
     try:
         from modules.java import ensure_java_for_mc

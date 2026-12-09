@@ -45,6 +45,7 @@ def apply_settings():
     state.USE_PER_GAME_PREFIX = bool(s.get("use_per_game_prefix", False))
     state.AUTOFIX_GAMES = bool(s.get("autofix_games", True))
     state.MC_PREFETCH_ASSETS = bool(s.get("mc_prefetch_assets", True))
+    state.MC_PREFETCH_LIBS = bool(s.get("mc_prefetch_libs", True))
     try:
         days = int(s.get("log_keep_days", 30))
         state.LOG_KEEP_DAYS = days if 1 <= days <= 365 else 30

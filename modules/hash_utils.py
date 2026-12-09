@@ -36,6 +36,16 @@ def verify_sha1(file_path, expected_hex):
     return actual == expected_hex.lower(), actual
 
 
+def verify_sha256(file_path, expected_hex):
+    """Проверка SHA-256 (Adoptium публикует .sha256.txt для JDK)."""
+    if not expected_hex:
+        return True, ""
+    actual = _hash_file(file_path, "sha256")
+    if actual is None:
+        return False, ""
+    return actual == expected_hex.lower(), actual
+
+
 def copy_to_clipboard(text):
     for cmd in [
         ["xclip", "-selection", "clipboard"],

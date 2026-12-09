@@ -2,6 +2,7 @@
 import os
 import ssl
 import time
+import shutil
 import subprocess
 import urllib.request
 import urllib.error       # <-- добавляем для HTTPError
@@ -298,6 +299,21 @@ def try_download_manual(name, url, dest, silent=False):
             debug.dbg_exc(e, "download")
 def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
     WINE_DIR.mkdir(parents=True, exist_ok=True)
+    # Проверка свободного места заранее: понятная ошибка, а не срыв посреди
+    # закачки/распаковки. best-effort: disk_usage недоступен — не блокируем.
+    try:
+        anchor = dest.parent
+        while not anchor.exists() and anchor != anchor.parent:
+            anchor = anchor.parent
+        free = shutil.disk_usage(anchor).free
+        need = max(min_size_mb * 1024 * 1024, 1024) + 200 * 1024 * 1024
+        if free < need:
+            if not silent:
+                err(f"Мало места на диске: свободно {free // (1024 * 1024)} МБ, "
+                    f"нужно ≥ {need // (1024 * 1024)} МБ для «{label}»")
+            return False
+    except Exception as e:
+        debug.dbg_exc(e, "download/disk_space")
     # min_size_mb=0 раньше пропускал любую закачку, включая пустые/обрубки:
     # `st_size >= 0` истинно для любого файла. Ставим нижний порог 1 КБ —
     # реальные артефакты (jar, mrpack, tar.gz) всё равно больше.
@@ -349,6 +365,44 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
     if not silent:
         err(f"Не удалось скачать {label}.")
     return False
+
+
+def download_sha256_text(mirrors, silent=False):
+    """Качает sha256-manifest с первого доступного зеркала -> текст или None.
+
+    Best-effort: любой сбой сети/чтения -> None (проверку пропускаем)."""
+    for name, url in sort_mirrors_by_cache(mirrors):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            r = open_checked(req, 15)
+            data = r.read(64 * 1024).decode("utf-8", "replace")
+            r.close()
+            if data.strip():
+                return data
+        except Exception as e:
+            debug.dbg_exc(e, "download_sha256_text")
+    return None
+
+
+def parse_sha256(text, filename):
+    """Достаёт sha256 для filename из manifest-текста (или голый хеш).
+
+    Поддерживает '<hash>  <name>', '<hash> <name>' и одинокий '<hash>'."""
+    if not text:
+        return None
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts:
+            continue
+        h = parts[0].strip().lower()
+        if len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
+            continue
+        if len(parts) == 1:
+            return h
+        name = parts[-1].lstrip("*")
+        if name == filename or name.endswith("/" + filename):
+            return h
+    return None
 
 
 # ---------- ПАРАЛЛЕЛЬНЫЙ СТАТУС ----------

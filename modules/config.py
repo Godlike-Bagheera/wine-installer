@@ -207,6 +207,7 @@ DEFAULT_SETTINGS = {
     "log_keep_days": 30,
     "autofix_games": True,
     "mc_prefetch_assets": True,
+    "mc_prefetch_libs": True,
 }
 
 # ---------- КОМАНДЫ ----------

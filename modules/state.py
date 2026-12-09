@@ -23,6 +23,7 @@ LOG_KEEP_DAYS = 30
 # Автопочинка игр по логу и префетч ассетов Mojang (см. settings.apply_settings)
 AUTOFIX_GAMES = True
 MC_PREFETCH_ASSETS = True
+MC_PREFETCH_LIBS = True
 
 # Счётчики для slow-mode в download.py
 slow_mirror_count = 0
