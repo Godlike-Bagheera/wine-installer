@@ -8,6 +8,16 @@ from modules import debug
 
 
 def gamemode_available():
+    """Кэш на сессию: ldconfig/rglob не дёргаются при каждом запуске игры."""
+    cached = getattr(gamemode_available, "_cache", None)
+    if cached is not None:
+        return cached
+    result = _gamemode_available_uncached()
+    gamemode_available._cache = result
+    return result
+
+
+def _gamemode_available_uncached():
     if not shutil.which("gamemoderun"):
         return False
     try:

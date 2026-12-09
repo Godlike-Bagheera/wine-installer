@@ -306,7 +306,12 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
         while not anchor.exists() and anchor != anchor.parent:
             anchor = anchor.parent
         free = shutil.disk_usage(anchor).free
-        need = max(min_size_mb * 1024 * 1024, 1024) + 200 * 1024 * 1024
+        base = max(min_size_mb * 1024 * 1024, 1024)
+        # Запас пропорционален ожидаемому размеру (раньше всегда +200 МБ —
+        # крошечные asset/library-загрузки блокировались на почти полном
+        # диске). Минимум 1 МБ, максимум 200 МБ.
+        margin = min(200 * 1024 * 1024, max(base // 2, 1024 * 1024))
+        need = base + margin
         if free < need:
             if not silent:
                 err(f"Мало места на диске: свободно {free // (1024 * 1024)} МБ, "
@@ -375,8 +380,13 @@ def download_sha256_text(mirrors, silent=False):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             r = open_checked(req, 15)
-            data = r.read(64 * 1024).decode("utf-8", "replace")
-            r.close()
+            try:
+                data = r.read(64 * 1024).decode("utf-8", "replace")
+            finally:
+                try:
+                    r.close()
+                except Exception:
+                    pass
             if data.strip():
                 return data
         except Exception as e:

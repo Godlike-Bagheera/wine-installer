@@ -35,12 +35,18 @@ def atomic_write_text(path, text):
 
     Защита settings/history/gamefixes/mirror-cache от повреждения при
     выключении питания посреди записи: файл либо старый, либо новый."""
+    import threading
     from pathlib import Path
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    # pid+tid: параллельные потоки (префетч, фоновые игры) не сталкиваются
+    # на одном tmp-имени; fsync — содержимое долетает до диска до rename.
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(text, encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, p)
     finally:
         try:

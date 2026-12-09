@@ -412,7 +412,12 @@ def cmd_save_worlds():
             src = saves_dir / wname
             dst = dest_root / wname
             info(f"  Копирую '{wname}'...")
-            n = _copy_tree(src, dst)
+            try:
+                n = _copy_tree(src, dst)
+            except OSError:
+                # Неполная копия не должна выглядеть как сохранённый мир
+                shutil.rmtree(dst, ignore_errors=True)
+                raise
             total += n
             ok(f"  '{wname}' → {dst} ({n} файлов)")
     if total == 0:
@@ -475,7 +480,7 @@ def cmd_load_worlds():
             warn(f"  '{wname}' уже есть в игре — пропускаю (удали вручную для замены).")
             continue
         info(f"  Ставлю '{wname}'...")
-        n = _copy_tree(src, dst)
+        n = _copy_world(src, dst)
         total += n
         loaded += 1
         ok(f"  '{wname}' → {dst} ({n} файлов)")

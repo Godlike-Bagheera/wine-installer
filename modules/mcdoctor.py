@@ -76,8 +76,11 @@ def _py_check(url):
         return f"Сеть: {e}", False
 
 
-def _java_check(url, env):
-    """Компилирует/запускает мини TLSTest с env лаунчера; классифицирует сбой."""
+def _java_check(url, env, test_cp=None):
+    """Запускает мини TLSTest с env лаунчера; классифицирует сбой.
+
+    test_cp — каталог с уже скомпилированным TLSTest (cmd_mc_doctor
+    компилирует один раз на все хосты). None — компилируем на месте."""
     _jb, jh, _st = find_java()
     if not jh:
         return "Java недоступна (install-java)"
@@ -86,16 +89,21 @@ def _java_check(url, env):
     if not javac.exists() or not java.exists():
         return "JDK без javac/java"
     try:
-        with tempfile.TemporaryDirectory(prefix="mcdoctor_") as td:
-            src = Path(td) / "TLSTest.java"
-            src.write_text(_TLS_TEST_JAVA, encoding="utf-8")
-            c = subprocess.run([str(javac), str(src)], cwd=td,
-                               capture_output=True, text=True, timeout=60)
-            if c.returncode != 0:
-                return "javac: ошибка компиляции"
-            r = subprocess.run([str(java), "-cp", td, "TLSTest", url],
+        if test_cp is not None:
+            r = subprocess.run([str(java), "-cp", str(test_cp), "TLSTest", url],
                                env=env, capture_output=True, text=True, timeout=30)
             out = (r.stdout or "") + (r.stderr or "")
+        else:
+            with tempfile.TemporaryDirectory(prefix="mcdoctor_") as td:
+                src = Path(td) / "TLSTest.java"
+                src.write_text(_TLS_TEST_JAVA, encoding="utf-8")
+                c = subprocess.run([str(javac), str(src)], cwd=td,
+                                   capture_output=True, text=True, timeout=60)
+                if c.returncode != 0:
+                    return "javac: ошибка компиляции"
+                r = subprocess.run([str(java), "-cp", td, "TLSTest", url],
+                                   env=env, capture_output=True, text=True, timeout=30)
+                out = (r.stdout or "") + (r.stderr or "")
     except Exception as e:
         debug.dbg_exc(e, "mcdoctor/_java_check")
         return f"Java: {e}"
@@ -182,14 +190,32 @@ def cmd_mc_doctor():
     print(f"\n  {CYAN}{'хост':20} {'Python':24} Java{RESET}")
     mitm = False
     first_tls_host = None
-    for label, url in HOSTS:
-        py_status, _py_ok = _py_check(url)
-        java_status = _java_check(url, env) if jh else "—"
-        print(f"  {label:20} {py_status:24} {java_status}")
-        if "TLS" in py_status or "PKIX" in java_status:
-            mitm = True
-            if first_tls_host is None:
-                first_tls_host = url.split("//", 1)[-1].split("/", 1)[0]
+    # TLSTest компилируется ОДИН раз на все хосты: раньше javac запускался
+    # в _java_check для каждого хоста (13 компиляций — до минуты ожидания).
+    test_cp = None
+    if jh and (Path(jh) / "bin" / "javac").exists():
+        td = tempfile.mkdtemp(prefix="mcdoctor_")
+        try:
+            src = Path(td) / "TLSTest.java"
+            src.write_text(_TLS_TEST_JAVA, encoding="utf-8")
+            c = subprocess.run([str(Path(jh) / "bin" / "javac"), str(src)], cwd=td,
+                               capture_output=True, text=True, timeout=60)
+            if c.returncode == 0:
+                test_cp = td
+        except Exception as e:
+            debug.dbg_exc(e, "mcdoctor/compile_once")
+    try:
+        for label, url in HOSTS:
+            py_status, _py_ok = _py_check(url)
+            java_status = _java_check(url, env, test_cp=test_cp) if jh else "—"
+            print(f"  {label:20} {py_status:24} {java_status}")
+            if "TLS" in py_status or "PKIX" in java_status:
+                mitm = True
+                if first_tls_host is None:
+                    first_tls_host = url.split("//", 1)[-1].split("/", 1)[0]
+    finally:
+        if test_cp:
+            shutil.rmtree(test_cp, ignore_errors=True)
     print()
     if mitm:
         warn("Похоже, сеть подменяет TLS (MITM-прокси техникума).")

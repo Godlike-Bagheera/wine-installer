@@ -620,11 +620,16 @@ def _weak_gpu():
             r = subprocess.run([exe, "--summary"], capture_output=True,
                                text=True, timeout=10)
             out = (r.stdout or "") + (r.stderr or "")
-            m = re.search(r"deviceName\s*=\s*(.+)", out)
-            if m:
-                name = m.group(1).lower()
-                if "intel" in name and any(k in name for k in ("uhd", "iris", "hd graphics", "xe")):
-                    result = True
+            names = [m.lower() for m in re.findall(r"deviceName\s*=\s*(.+)", out)]
+            # Слабая — только если есть Intel-iGPU и НЕТ дискретной карты:
+            # на гибридных ноутбуках (NVIDIA+Intel) шейдеры тянет дискретка,
+            # а первым deviceName в выводе мог быть llvmpipe/встроенная.
+            has_discrete = any(any(k in n for k in ("nvidia", "geforce", "radeon", "amd"))
+                               for n in names)
+            has_weak_intel = any("intel" in n and
+                                 any(k in n for k in ("uhd", "iris", "hd graphics", "xe"))
+                                 for n in names)
+            result = has_weak_intel and not has_discrete
         except Exception:
             result = False
     _weak_gpu._cache = result

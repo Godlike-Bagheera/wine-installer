@@ -19,7 +19,7 @@ from modules.colors import (
 from modules.config import (
     HOME, WINE_DIR, WINE_BIN, WINE_PREFIX, LOG_DIR, DEBUG_LOG,
     WINETRICKS_BIN, ARIA2C_BIN, DXVK_DIR, SETTINGS_FILE,
-    HISTORY_FILE, GAMES_DIR,
+    HISTORY_FILE, GAMES_DIR, JAVA_DIR,
     CURRENT_VERSION,
 )
 from modules.prefix import get_wine_env
@@ -262,8 +262,17 @@ def _apply_update(root, app_dir, backup):
     if (app_dir / "wine.py").exists():
         shutil.copy2(app_dir / "wine.py", backup / "wine.py")
     cur_modules.mkdir(parents=True, exist_ok=True)
+    new_names = {py.name for py in new_modules.glob("*.py")}
     for py in new_modules.glob("*.py"):
         shutil.copy2(py, cur_modules / py.name)
+    # Модули, исчезнувшие выше по течению, убираем: stale-файлы иначе
+    # продолжают импортироваться и маскируют удалённый функционал.
+    for py in cur_modules.glob("*.py"):
+        if py.name not in new_names:
+            try:
+                py.unlink()
+            except OSError as e:
+                debug.dbg_exc(e, "selfupdate/stale")
     shutil.copy2(new_wine, app_dir / "wine.py")
     return True
 
@@ -281,6 +290,7 @@ def cmd_selfupdate():
     arc = tmp / "update.tar.gz"
     if not download_file(make_github_mirrors(url), arc, "Обновление лаунчера", min_size_mb=1):
         err("Не удалось скачать обновление")
+        shutil.rmtree(tmp, ignore_errors=True)
         return False
     stage = tmp / "stage"
     try:
@@ -288,16 +298,23 @@ def cmd_selfupdate():
     except Exception as e:
         debug.dbg_exc(e, "selfupdate/extract")
         err("Архив обновления повреждён")
+        shutil.rmtree(tmp, ignore_errors=True)
         return False
     roots = [d for d in stage.iterdir() if d.is_dir()]
     if not roots:
         err("Пустой архив обновления")
+        shutil.rmtree(tmp, ignore_errors=True)
         return False
+    # Корень архива — папка с wine.py, а не первая попавшаяся директория.
+    root = next((d for d in roots if (d / "wine.py").exists()), roots[0])
     app_dir = Path(__file__).resolve().parent.parent
     backup = WINE_DIR / f"launcher.bak-{time.strftime('%Y%m%d-%H%M%S')}"
-    if not _apply_update(roots[0], app_dir, backup):
-        err("Обновление отменено: новый код не прошёл проверку")
-        return False
+    try:
+        if not _apply_update(root, app_dir, backup):
+            err("Обновление отменено: новый код не прошёл проверку")
+            return False
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
     ok(f"Лаунчер обновлён. Бэкап: {backup}")
     hint("Перезапусти лаунчер, чтобы применить обновление.")
     return True
@@ -307,8 +324,13 @@ _CLEANUP_ARCHIVES = ("dxvk.tar.gz", "jdk17.tar.gz", "jdk21.tar.gz")
 
 
 def _cleanup_candidates():
-    """Известный кэш загрузок в WINE_DIR (остатки архивов). Безопасные имена."""
-    return [WINE_DIR / n for n in _CLEANUP_ARCHIVES if (WINE_DIR / n).is_file()]
+    """Известный кэш загрузок (остатки архивов). Безопасные имена.
+
+    JDK качаются в JAVA_DIR (~/java), а не в WINE_DIR — раньше cleanup
+    искал jdk*.tar.gz только в WINE_DIR и не находил реальные остатки."""
+    cands = [WINE_DIR / n for n in _CLEANUP_ARCHIVES]
+    cands += [JAVA_DIR / n for n in ("jdk17.tar.gz", "jdk21.tar.gz")]
+    return [p for p in cands if p.is_file()]
 
 
 def cmd_cleanup():

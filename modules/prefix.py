@@ -87,9 +87,12 @@ def vulkan_api_version():
 
 
 def dxvk_legacy_needed():
-    """Vulkan есть, но старее 1.3 → DXVK 2.x не заведётся, нужен 1.10.3."""
+    """Vulkan 1.1/1.2 → DXVK 2.x не заведётся, нужен 1.10.3 (Vulkan 1.1).
+
+    Vulkan 1.0 — НЕ legacy: DXVK 1.10.3 требует Vulkan 1.1, на 1.0 не
+    работает ни одна ветка DXVK (игра идёт через wined3d/OpenGL)."""
     v = vulkan_api_version()
-    return v is not None and v < (1, 3)
+    return v is not None and (1, 1) <= v < (1, 3)
 
 
 def kill_wineserver(exe_path=None):
@@ -304,8 +307,12 @@ def choose_minecraft_dir(auto=True):
         print(f"  {i}) {p}")
     try:
         choice = input("Выбор [1]: ").strip() or "1"
-        return found[int(choice) - 1]
-    except (ValueError, IndexError, KeyboardInterrupt, EOFError):
+        idx = int(choice) - 1
+        # «0»/«-1» раньше молча брали элемент с конца списка
+        if 0 <= idx < len(found):
+            return found[idx]
+        return found[0]
+    except (ValueError, KeyboardInterrupt, EOFError):
         return found[0]
 
 

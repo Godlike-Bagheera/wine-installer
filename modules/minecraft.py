@@ -77,8 +77,7 @@ def _github_get_json(url, timeout=30):
         if etag:
             cache[url] = {"etag": etag, "data": data}
             try:
-                cache_path.parent.mkdir(parents=True, exist_ok=True)
-                cache_path.write_text(json.dumps(cache), encoding="utf-8")
+                state.atomic_write_text(cache_path, json.dumps(cache))
             except Exception as e:
                 debug.dbg_exc(e, "minecraft")
         return data
@@ -297,7 +296,7 @@ def setup_prism():
     # Зеркала: раньше качали ТОЛЬКО напрямую с github.com — в медленных/
     # блокирующих сетях Prism не скачивался вообще. Добавлены прокси-зеркала
     # (ghfast.top / ghproxy.net / ...), как для всех остальных загрузок.
-    mirrors = [("GitHub (прямой)", PRISM_URL)] + make_github_mirrors(PRISM_URL)
+    mirrors = make_github_mirrors(PRISM_URL) + [("GitHub (прямой)", PRISM_URL)]
     if not download_file(mirrors, archive, "Prism Launcher", min_size_mb=3):
         err("Не удалось скачать Prism")
         return False
@@ -761,24 +760,39 @@ def prefetch_asset_objects(game_dir, mc_version):
         return 0
     obj_root = game_dir / "assets" / "objects"
     info(f"Префетч ресурсов Minecraft ({len(objects)} объектов)...")
-    got = 0
-    for name, meta in objects.items():
+
+    def _fetch_one(item):
+        name, meta = item
         h = (meta or {}).get("hash")
         size = (meta or {}).get("size", 0)
         if not h or len(h) < 2:
-            continue
+            return 0
         hh = h[:2]
         dest = obj_root / hh / h
         if dest.exists() and (size == 0 or dest.stat().st_size == size):
-            continue
+            return 0
         dest.parent.mkdir(parents=True, exist_ok=True)
         url = MOJANG_RESOURCES + hh + "/" + h
         try:
             download_file([("Mojang", url)], dest, name, min_size_mb=0, silent=True)
             if dest.exists() and (size == 0 or dest.stat().st_size == size):
-                got += 1
+                return 1
         except Exception as e:
             debug.dbg_exc(e, f"prefetch_assets/{name}")
+        return 0
+
+    # Дедуп по хешу: одинаковые объекты под разными именами не качаются
+    # дважды (и не пишутся параллельно в один файл).
+    uniq = {}
+    for name, meta in objects.items():
+        h = (meta or {}).get("hash")
+        if h and h not in uniq:
+            uniq[h] = (name, meta)
+    # Тысячи мелких объектов последовательно = десятки минут блокировки
+    # меню; 8 потоков сокращают время в разы (файлы независимы, silent=True).
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        got = sum(pool.map(_fetch_one, uniq.values()))
     if got:
         ok(f"Ресурсы: скачано {got} объектов")
     return got
@@ -791,6 +805,11 @@ def _lib_for_linux(lib):
         return True
     allowed = False
     for r in rules:
+        # Правила с features (is_demo_user и т.п.) действуют только при
+        # включённых фичах лаунчера; обычный запуск их не задаёт — такое
+        # правило не должно ни разрешать, ни запрещать библиотеку.
+        if r.get("features"):
+            continue
         os_req = r.get("os") or {}
         name = os_req.get("name")
         if name and name != "linux":
@@ -810,9 +829,17 @@ def _prefetch_lib_artifact(game_dir, art):
     dest = game_dir / "libraries" / rel
     size = art.get("size", 0)
     sha1 = art.get("sha1")
-    if dest.exists() and (size == 0 or dest.stat().st_size == size):
-        if not sha1 or verify_sha1(dest, sha1)[0]:
+    if dest.exists():
+        if (size == 0 or dest.stat().st_size == size) and \
+                (not sha1 or verify_sha1(dest, sha1)[0]):
             return False
+        # Размер/хеш не совпали — битый кэш удаляем СРАЗУ: иначе
+        # download_file сочтёт файл «уже скачанным» (магия на месте)
+        # и огрызок останется навсегда.
+        try:
+            dest.unlink()
+        except OSError:
+            pass
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         download_file([("Mojang", url)], dest, Path(rel).name, min_size_mb=0, silent=True)
@@ -822,6 +849,11 @@ def _prefetch_lib_artifact(game_dir, art):
     if not dest.exists():
         return False
     if size and dest.stat().st_size != size:
+        debug.dbg(f"prefetch_libs: размер не совпал {rel}")
+        try:
+            dest.unlink()
+        except OSError:
+            pass
         return False
     if sha1 and not verify_sha1(dest, sha1)[0]:
         debug.dbg(f"prefetch_libs: SHA-1 не совпал {rel}")
@@ -846,17 +878,29 @@ def prefetch_libraries(game_dir, vm):
     if not libs:
         return 0
     info(f"Префетч библиотек Minecraft ({len(libs)})...")
-    got = 0
+    arts = []
+    seen_paths = set()
     for lib in libs:
         if not _lib_for_linux(lib):
             continue
         dl = lib.get("downloads", {}) or {}
         art = dl.get("artifact")
-        if art and _prefetch_lib_artifact(game_dir, art):
-            got += 1
+        if art and art.get("path") and art["path"] not in seen_paths:
+            seen_paths.add(art["path"])
+            arts.append(art)
         for key, nat in (dl.get("classifiers") or {}).items():
-            if key == "natives-linux" and nat and _prefetch_lib_artifact(game_dir, nat):
-                got += 1
+            if key == "natives-linux" and nat and nat.get("path") \
+                    and nat["path"] not in seen_paths:
+                seen_paths.add(nat["path"])
+                arts.append(nat)
+    if not arts:
+        return 0
+    # Параллельно (как assets): артефакты независимы, SHA-1 считается
+    # после закачки в своём потоке.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        got = sum(1 for r in pool.map(
+            lambda a: _prefetch_lib_artifact(game_dir, a), arts) if r)
     if got:
         ok(f"Библиотеки: скачано {got}")
     return got
@@ -962,7 +1006,7 @@ def finish_version_install(game_dir, mc_version, version_id):
             l.pop("downloaders", None)
             libs.append(l)
         merged["libraries"] = libs
-        prof_path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+        state.atomic_write_text(prof_path, json.dumps(merged, indent=2))
         ok("Профиль объединён с манифестом Minecraft")
 
     # vanilla client.jar -> versions/<mc>/<mc>.jar
@@ -1031,7 +1075,10 @@ def unpack_mod_files(manifest, game_dir):
         env = entry.get("env", {})
         if env.get("client") == "unsupported":
             continue
-        dest = Path(game_dir) / path
+        safe = net._safe_target(game_dir, path)
+        if safe is None:
+            continue
+        dest = Path(safe)
         hashes = entry.get("hashes", {})
         sha512 = hashes.get("sha512")
         if dest.exists() and sha512 and verify_sha512(dest, sha512)[0]:
@@ -1091,7 +1138,12 @@ def unpack_mrpack_to_game(mrpack_path, game_dir, java_bin="java"):
         env = entry.get("env", {})
         if env.get("client") == "unsupported":
             continue
-        dest = game_dir / path
+        safe = net._safe_target(game_dir, path)
+        if safe is None:
+            warn(f"  Пропускаю опасный путь в модпаке: {path}")
+            failed += 1
+            continue
+        dest = Path(safe)
         dest.parent.mkdir(parents=True, exist_ok=True)
         hashes = entry.get("hashes", {})
         sha512 = hashes.get("sha512")
@@ -1135,7 +1187,10 @@ def unpack_mrpack_to_game(mrpack_path, game_dir, java_bin="java"):
                         rel = name[len(prefix):]
                         if not rel:
                             continue
-                        target = game_dir / rel
+                        safe = net._safe_target(game_dir, rel)
+                        if safe is None:
+                            continue
+                        target = Path(safe)
                         target.parent.mkdir(parents=True, exist_ok=True)
                         with z.open(name) as src, open(target, "wb") as dst:
                             shutil.copyfileobj(src, dst)
@@ -1495,7 +1550,10 @@ def unpack_fo_zip_to_game(zip_path, game_dir, rel_version):
                 rel = name.split("overrides/", 1)[1]
                 if not rel:
                     continue
-                target = game_dir / rel
+                safe = net._safe_target(game_dir, rel)
+                if safe is None:
+                    continue
+                target = Path(safe)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(name) as src, open(target, "wb") as dst:
                     shutil.copyfileobj(src, dst)
@@ -1790,7 +1848,13 @@ def _forge_profile_from_installer(mc_version, forge_build):
             return data
     except Exception as e:
         debug.dbg_exc(e, "forge_profile_from_installer")
-    _autofix_remove(tmp)
+    finally:
+        # installer.jar.tmp не нужен ни при успехе, ни при сбое — раньше
+        # успешный путь оставлял ~10 МБ мусора в WINE_DIR навсегда.
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
     return None
 
 
@@ -2476,7 +2540,12 @@ def unpack_mrpack_forge(mrpack_path, game_dir):
     downloaded = failed = 0
     for entry in files:
         path = entry.get("path", "")
-        dest = game_dir / path
+        safe = net._safe_target(game_dir, path)
+        if safe is None:
+            warn(f"  Пропускаю опасный путь в модпаке: {path}")
+            failed += 1
+            continue
+        dest = Path(safe)
         dest.parent.mkdir(parents=True, exist_ok=True)
         hashes = entry.get("hashes", {})
         sha512 = hashes.get("sha512")
@@ -2514,7 +2583,10 @@ def unpack_mrpack_forge(mrpack_path, game_dir):
                         rel = name[len(prefix):]
                         if not rel:
                             continue
-                        target = game_dir / rel
+                        safe = net._safe_target(game_dir, rel)
+                        if safe is None:
+                            continue
+                        target = Path(safe)
                         target.parent.mkdir(parents=True, exist_ok=True)
                         with z.open(name) as src, open(target, "wb") as dst:
                             shutil.copyfileobj(src, dst)

@@ -198,7 +198,10 @@ COMMAND_REGISTRY = {
     "майнкрафт ofps": lambda a="": setup_optimized_fps(),
     "minecraft ofps": lambda a="": setup_optimized_fps(),
     "fo-autofix": lambda a="": cmd_fo_autofix(), "foautofix": lambda a="": cmd_fo_autofix(),
-    "фо-автофикс": lambda a="": cmd_fo_autofix(), "автофикс": lambda a="": cmd_fo_autofix(),
+    "фо-автофикс": lambda a="": cmd_fo_autofix(),
+    # «автофикс» — починка игры (как английский autofix в справке),
+    # FO-диагностика остаётся на «фо-автофикс»/fo-autofix
+    "автофикс": lambda a="": _cmd_autofix(),
     "mc-doctor": lambda a="": cmd_mc_doctor(), "mcdoctor": lambda a="": cmd_mc_doctor(),
     "autofix": lambda a="": _cmd_autofix(), "автофиксигр": lambda a="": _cmd_autofix(),
     "selfupdate": lambda a="": cmd_selfupdate(), "самообновление": lambda a="": cmd_selfupdate(),
@@ -643,7 +646,6 @@ def ensure_bin_tools():
 
 
 def download_aria2c():
-    import tarfile
     import shutil as sh
     if ARIA2C_BIN.exists() and ARIA2C_BIN.stat().st_size > MIN_ARIA2C_SIZE:
         return True
@@ -676,12 +678,10 @@ def download_aria2c():
         if tmp_dir.exists():
             sh.rmtree(tmp_dir)
         tmp_dir.mkdir(parents=True)
-        if archive.name.endswith(".tar.gz"):
-            with tarfile.open(archive, "r:gz") as tar:
-                tar.extractall(tmp_dir)
-        elif archive.name.endswith(".tar.bz2"):
-            with tarfile.open(archive, "r:bz2") as tar:
-                tar.extractall(tmp_dir)
+        # Единая безопасная распаковка проекта (фильтр опасных имён/ссылок),
+        # а не голый extractall — архив приходит из внешнего зеркала.
+        from modules import net
+        net.safe_extract_tar(archive, tmp_dir)
         found = False
         for f in tmp_dir.rglob("aria2c"):
             if f.is_file():

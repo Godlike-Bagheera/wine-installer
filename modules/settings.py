@@ -14,6 +14,8 @@ def load_settings():
         return dict(DEFAULT_SETTINGS)
     try:
         data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return dict(DEFAULT_SETTINGS)
         for k, v in DEFAULT_SETTINGS.items():
             data.setdefault(k, v)
         return data
@@ -61,8 +63,15 @@ def load_history():
         return {"games": [], "last_game": None}
     try:
         data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"games": [], "last_game": None}
         data.setdefault("games", [])
         data.setdefault("last_game", None)
+        # Битые записи (не-dict / без path) не должны ронять games/history
+        if not isinstance(data["games"], list):
+            data["games"] = []
+        data["games"] = [g for g in data["games"]
+                         if isinstance(g, dict) and g.get("path")]
         return data
     except Exception:
         return {"games": [], "last_game": None}

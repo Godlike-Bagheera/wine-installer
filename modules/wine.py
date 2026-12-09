@@ -1,7 +1,7 @@
 """Wine AppImage, DXVK, runexe."""
 import shutil
 from modules import debug
-from modules.colors import ok, info, CYAN, RESET
+from modules.colors import ok, info, warn, CYAN, RESET
 from modules.config import (
     WINE_DIR, WINE_BIN, RUNEXE, DXVK_DIR, DXVK_VERSIONS, DXVK_OVERRIDES,
     WINE_MIRRORS, WINE_PREFIX, make_dxvk_mirrors, DXVK_LEGACY_VERSION,
@@ -41,6 +41,12 @@ def download_dxvk(silent=False):
     # Vulkan < 1.3 (старый Mesa): DXVK 2.x упадёт на vkCreateInstance —
     # сначала пробуем совместимую ветку 1.10.3 (Vulkan 1.1).
     from modules import prefix
+    api = prefix.vulkan_api_version()
+    if api is not None and api < (1, 1):
+        if not silent:
+            warn(f"Vulkan {api[0]}.{api[1]} слишком стар для DXVK (нужен ≥ 1.1) — "
+                 "пропускаю DXVK, игра пойдёт через wined3d/OpenGL")
+        return False
     if prefix.dxvk_legacy_needed():
         versions.insert(0, DXVK_LEGACY_VERSION)
         if not silent:
@@ -53,16 +59,27 @@ def download_dxvk(silent=False):
         if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent):
             success = True
             break
+        # Недокачанный архив одной версии нельзя «докачивать» по Range из
+        # ДРУГОЙ версии (файл dxvk.tar.gz общий) — получился бы битый гибрид.
+        try:
+            dxvk_archive.unlink(missing_ok=True)
+        except OSError:
+            pass
     if not success:
         return False
     try:
         net.safe_extract_tar(dxvk_archive, WINE_DIR)
-        for d in WINE_DIR.iterdir():
-            if d.is_dir() and d.name.startswith("dxvk-") and d.name != "dxvk":
-                if DXVK_DIR.exists():
-                    shutil.rmtree(DXVK_DIR)
-                d.rename(DXVK_DIR)
-                break
+        want = f"dxvk-{version.lstrip('v')}"
+        dirs = [d for d in WINE_DIR.iterdir()
+                if d.is_dir() and d.name.startswith("dxvk-") and d.name != "dxvk"]
+        # Сначала точное совпадение с версией архива: leftover от прошлой
+        # неудачной попытки не должен перетереть свежую распаковку.
+        dirs.sort(key=lambda d: (d.name != want, d.name))
+        for d in dirs:
+            if DXVK_DIR.exists():
+                shutil.rmtree(DXVK_DIR)
+            d.rename(DXVK_DIR)
+            break
         try:
             dxvk_archive.unlink()
         except Exception as e:
@@ -70,6 +87,12 @@ def download_dxvk(silent=False):
         return True
     except Exception as e:
         debug.dbg_exc(e, "download_dxvk/extract")
+        # Битый архив не оставляем: иначе следующий запуск сочтёт его
+        # «уже скачанным» (gzip-магия на месте) и снова упадёт на распаковке.
+        try:
+            dxvk_archive.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
 
 

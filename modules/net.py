@@ -147,11 +147,32 @@ def _safe_target(dest_dir, member_name):
     return target
 
 
+def _safe_tar_member(dest_dir, m):
+    """Имя безопасно И (для symlink/hardlink) цель ссылки не выходит из dest.
+
+    На Python < 3.12 фильтра data нет: член с безопасным именем, но ссылкой
+    наружу (linkname ../../etc) иначе создавал бы канал записи за пределы
+    каталога распаковки."""
+    target = _safe_target(dest_dir, m.name)
+    if target is None:
+        return False
+    if m.issym() or m.islnk():
+        root = os.path.realpath(str(dest_dir))
+        if m.issym():
+            link = os.path.join(os.path.dirname(target), m.linkname)
+        else:
+            link = os.path.join(root, m.linkname)
+        rp = os.path.realpath(link)
+        if rp != root and not rp.startswith(root + os.sep):
+            return False
+    return True
+
+
 def safe_extract_tar(archive, dest_dir):
     """tar.extractall с фильтрацией опасных имён (работает на Python 3.9+)."""
     with tarfile.open(archive) as tar:
         members = [m for m in tar.getmembers()
-                   if _safe_target(dest_dir, m.name) is not None]
+                   if _safe_tar_member(dest_dir, m)]
         try:
             # Python 3.12+: встроенный фильтр data (на 3.9 TypeError — тихо мимо)
             tar.extractall(dest_dir, members=members, filter="data")
