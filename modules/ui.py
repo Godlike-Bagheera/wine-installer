@@ -40,8 +40,9 @@ from modules.worlds import cmd_save_worlds, cmd_load_worlds, cmd_worlds_menu
 from modules.shaders import cmd_shaders
 from modules import gamestate
 from modules.mcdoctor import cmd_mc_doctor
-from modules.smooth import cmd_smooth, cmd_game_doctor
+from modules.smooth import cmd_smooth, cmd_game_doctor, cmd_fps
 from modules import autofix
+from modules import torrent as torrent_mod
 from modules.prefix import get_wine_env
 from modules.wine import (
     download_wine, download_dxvk, create_runexe,
@@ -150,6 +151,7 @@ COMMAND_REGISTRY = {
     "автофикс": lambda a="": _cmd_autofix(),
     "mc-doctor": lambda a="": cmd_mc_doctor(), "mcdoctor": lambda a="": cmd_mc_doctor(),
     "game-doctor": lambda a="": cmd_game_doctor(), "доктор": lambda a="": cmd_game_doctor(),
+    "fps": lambda a="": cmd_fps(), "фпс": lambda a="": cmd_fps(),
     "autofix": lambda a="": _cmd_autofix(), "автофиксигр": lambda a="": _cmd_autofix(),
     "selfupdate": lambda a="": cmd_selfupdate(), "самообновление": lambda a="": cmd_selfupdate(),
     "cleanup": lambda a="": cmd_cleanup(), "очистка": lambda a="": cmd_cleanup(),
@@ -254,6 +256,10 @@ def _cmd_download(a=""):
     cmd_download(a)
 
 
+def _cmd_torrent(a=""):
+    torrent_mod.cmd_torrent(a)
+
+
 # Команды с аргументом: ключ в начале строки, хвост — аргумент handler'у.
 # Обёртки (_cmd_*) нужны, чтобы monkeypatch в тестах (ui.cmd_stopgame = ...)
 # продолжал работать: ссылка берётся в момент вызова, а не в момент импорта.
@@ -268,6 +274,7 @@ ARGS_COMMANDS = {
     "steamfix": _cmd_steamfix,
     "download": _cmd_download, "скачать": _cmd_download,
     "smooth": cmd_smooth, "плавно": cmd_smooth,
+    "torrent": _cmd_torrent, "торрент": _cmd_torrent,
 }
 
 # Выход из REPL

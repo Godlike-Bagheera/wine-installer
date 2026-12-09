@@ -20,6 +20,7 @@ COMMAND_HELP = {
     "dxvk": "Переустановить DXVK (DirectX→Vulkan) — ускоряет графику Windows-игр",
     "exit": "Выйти из лаунчера и остановить все фоновые игры",
     "export": "Упаковать историю и настройки в tar.gz для переноса на другой ПК",
+    "fps": "Одна кнопка максимума FPS: диагностика, DXVK, GameMode, HUD fps, лимит файлов",
     "fo": "Установить Fabulously Optimized 1.20.1 + Luxium — быстрый Minecraft с шейдерами",
     "fo-autofix": "Починить .minecraft: битые профили/версии, пустые моды, докачать client.jar",
     "fonts": "Установить corefonts через winetricks — лечит отсутствующий/битый текст в играх",
@@ -50,6 +51,7 @@ COMMAND_HELP = {
     "smooth": "Плавность всех игр: esync/fsync, кэш шейдеров, треддинг GPU; fix — DXVK",
     "steamfix": "Подложить игре steam_api.dll из префикса + steam_appid.txt (запуск без Steam)",
     "stopgame": "Остановить фоновую игру по имени или все сразу: stopgame <имя|all>",
+    "torrent": "Торрент-клиент: нативный qBittorrent; torrent utorrent — uTorrent через Wine",
     "update": "Перекачать и переустановить Wine и DXVK — свежие версии",
     "verify": "Проверить целостность Wine, DXVK, префикса, winetricks, aria2c и Java",
     "vulkan": "Проверить работу Vulkan (vulkaninfo) — он нужен для DXVK",
@@ -100,6 +102,8 @@ ALIASES = {
     "ярлык": "desktop",
     "скачать": "download",
     "плавно": "smooth",
+    "фпс": "fps",
+    "торрент": "torrent",
     "quit": "exit", "q": "exit", "выход": "exit",
 }
 

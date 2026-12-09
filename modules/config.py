@@ -222,7 +222,8 @@ EXPECTED_COMMANDS = [
     "gamestatus", "stopgame", "waitgame", "games", "shaders",
     "fo-autofix", "mc-doctor", "autofix",
     "selfupdate", "cleanup", "mc-server",
-    "smooth", "game-doctor",
+    "smooth", "game-doctor", "fps",
+    "torrent",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------
@@ -721,3 +722,29 @@ FREE_GAMES = [
     ("SuperTux (Linux AppImage)", "https://github.com/SuperTux/supertux/releases/download/v0.6.3/SuperTux-v0.6.3-x86_64.AppImage"),
     ("Battle for Wesnoth",    "https://sourceforge.net/projects/wesnoth/files/latest/download"),
 ]
+
+# ---------- ТОРРЕНТ-КЛИЕНТ ----------
+# Нативный qBittorrent (без Wine): сначала PATH, затем portable-сборка здесь.
+TORRENT_DIR = WINE_DIR / "torrent"
+# Официальный Linux AppImage qBittorrent (портативная сборка, GitHub проекта).
+QBITTORRENT_VERSION = "5.3.1"
+QBITTORRENT_APPIMAGE = f"qbittorrent-{QBITTORRENT_VERSION}_x86_64.AppImage"
+QBITTORRENT_URL = (
+    "https://github.com/qbittorrent/qBittorrent/releases/download/"
+    f"release-{QBITTORRENT_VERSION}/{QBITTORRENT_APPIMAGE}")
+QBITTORRENT_MIN_SIZE_MB = 60
+
+# uTorrent 2.2.1 build 25302 — последняя версия без рекламы/майнера.
+# Качается ТОЛЬКО из GitHub Releases ЭТОГО репозитория (владелец один раз
+# кладёт оригинальный exe в релиз с тегом ниже); сторонние файлопомойки не
+# используются. Подлинность — по закреплённому SHA-256 оригинального файла.
+UTORRENT_OWNER = "Godlike-Bagheera"
+UTORRENT_REPO = "wine-installer"
+UTORRENT_TAG = "utorrent-2.2.1-25302"
+UTORRENT_ASSET = "utorrent-2.2.1-25302.exe"
+UTORRENT_SIZE = 399736
+# SHA-256 оригинального utorrent.exe 2.2.1 build 25302 (399 736 байт, 2011).
+# Цепочка сверки: NSRL (NIST) даёт MD5/SHA-1/размер для uTorrent 2.2.1.25302,
+# VirusTotal связывает их с этим SHA-256; MD5 bb2fcfa2415d0f08653157d8e998d342
+# независимо опубликован OldVersion.com и FileSoul. Несовпадение = подмена.
+UTORRENT_SHA256 = "4474c6f3fdde3f3aca6358cf939818fe8876d0a5ac9a4d213df2862827c41212"

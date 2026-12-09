@@ -18,7 +18,7 @@ from pathlib import Path
 
 from modules import debug
 from modules.colors import ok, info, warn, err, hint, BOLD, RESET
-from modules.config import HOME, LOG_DIR, DXVK_DIR
+from modules.config import HOME, LOG_DIR, DXVK_DIR, WINE_BIN
 from modules.prefix import get_wine_env, vulkan_ok, vulkan_api_version
 
 CACHE_DIR = HOME / ".cache" / "wine-smooth"
@@ -268,4 +268,114 @@ def cmd_smooth(arg=""):
             err(f"Не удалось поставить DXVK: {e}")
     else:
         hint("smooth fix — поставить DXVK; smooth <путь к игре> — запуск с оптимизациями")
+    return True
+
+
+def _dxvk_wrong_branch():
+    """Стоит ли DXVK «не той» ветки под текущий Vulkan.
+
+    Ветка 1.x (legacy, 1.10.3) поставляется со setup_dxvk.sh; в 2.x этот
+    скрипт удалён — по его наличию и отличаем ветки без чтения версий DLL.
+    None — DXVK не установлен; True — ветка не подходит; False — подходит.
+    """
+    if not (DXVK_DIR.exists() and (DXVK_DIR / "x64").exists()):
+        return None
+    from modules.prefix import dxvk_legacy_needed
+    has_script = (DXVK_DIR / "setup_dxvk.sh").exists()
+    if dxvk_legacy_needed():
+        return not has_script
+    api = vulkan_api_version()
+    if api is not None and api >= (1, 3):
+        return has_script
+    return False
+
+
+def cmd_fps(arg=""):
+    """fps — одна кнопка максимума FPS для всех Wine-игр (идемпотентно).
+
+    Последовательно: диагностика, DXVK под версию Vulkan (та же логика,
+    что smooth fix/запуск игры), GameMode в настройках (если доступен),
+    DXVK HUD (fps), подъём лимита файлов. Без падений при отсутствии утилит.
+    """
+    from modules import gamemode as gm
+    from modules import wine as wine_mod
+    from modules import prefix as prefix_mod
+    from modules.settings import load_settings, save_settings, apply_settings
+
+    st = collect()
+    print_report(st)
+    done, blockers = ["диагностика"], []
+
+    # 1) DXVK под версию Vulkan — переиспользуем логику проекта, не дублируем.
+    try:
+        if st["vk_ver"] and st["vk_ver"] < (1, 1):
+            blockers.append("Vulkan < 1.1 — DXVK невозможен, обнови драйвер/Mesa")
+        else:
+            if _dxvk_wrong_branch():
+                info("DXVK не той ветки под твой Vulkan — переустанавливаю")
+                shutil.rmtree(DXVK_DIR, ignore_errors=True)
+                try:
+                    (st["prefix"] / ".dxvk_installed").unlink(missing_ok=True)
+                except OSError:
+                    pass
+            if wine_mod.download_dxvk():
+                s32 = st["prefix"] / "drive_c" / "windows" / "system32"
+                ready = s32.exists()
+                if not ready and WINE_BIN.exists():
+                    ready = prefix_mod.ensure_prefix()
+                if ready and wine_mod.install_dxvk_to_wine():
+                    done.append("DXVK установлен/обновлён под твой Vulkan")
+                elif not ready:
+                    blockers.append("префикс не готов — DXVK встанет при первом запуске игры")
+                else:
+                    blockers.append("DXVK не скопировался в префикс")
+            else:
+                blockers.append("DXVK не скачался (сеть) — повтори fps позже")
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/fps-dxvk")
+        blockers.append("DXVK: ошибка установки (подробности в debug.log)")
+
+    # 2) GameMode — включаем в настройках, если доступен.
+    settings = load_settings()
+    changed = False
+    try:
+        if gm.gamemode_available():
+            if not settings.get("use_gamemode", False):
+                settings["use_gamemode"] = True
+                changed = True
+            done.append("GameMode включён")
+        else:
+            hint("GameMode недоступен — пропускаю (пакет gamemode или flatpak com.feralinteractive.GameMode)")
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/fps-gamemode")
+
+    # 3) DXVK HUD (fps) — счётчик кадров в углу экрана.
+    if not settings.get("use_dxvk_hud", False):
+        settings["use_dxvk_hud"] = True
+        changed = True
+    done.append("DXVK HUD (fps) включён")
+    if changed:
+        save_settings(settings)
+    apply_settings()
+
+    # 4) Лимит открытых файлов (esync упирается в него).
+    fd = raise_fd_limit()
+    if fd:
+        done.append(f"лимит файлов поднят до {fd}")
+
+    # Что мешает — по диагностике (драйвер/софтверный Vulkan).
+    if any(d == "nouveau" for d, _ in st["gpus"]):
+        blockers.append("nouveau — нужен проприетарный драйвер NVIDIA (установка требует root)")
+    if st["soft_vk"]:
+        blockers.append("llvmpipe — Vulkan считается на CPU, нужен драйвер GPU (mesa-vulkan-drivers/nvidia)")
+    if not st["vulkan"]:
+        blockers.append("Vulkan не работает — DXVK не активируется")
+
+    print()
+    ok("Сделано: " + "; ".join(done) + "; esync/fsync включатся при запуске")
+    if blockers:
+        warn("Мешает: " + "; ".join(blockers))
+    else:
+        ok("Мешает: ничего критичного не найдено")
+    hint("Запускай игру как обычно — оптимизации применятся сами")
     return True
