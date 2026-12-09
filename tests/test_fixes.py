@@ -200,12 +200,21 @@ finally:
     for k, v in _orig.items():
         setattr(ui, k, v)
 
-help_src = inspect.getsource(ui.print_help)
-emoji = [ch for ch in help_src if ord(ch) > 0x2B00 and
+# Справка динамическая (modules/help.py): сверяем ФАКТИЧЕСКИЙ вывод print_help,
+# а не исходник — тот же принцип «по данным, не по inspect.getsource», что и
+# в check_all_commands. Плоское меню строится из реестров, имён команд в
+# исходнике print_help больше нет — они в выводе render().
+import io                                                 # noqa: E402
+from contextlib import redirect_stdout                    # noqa: E402
+_help_buf = io.StringIO()
+with redirect_stdout(_help_buf):
+    ui.print_help()
+help_out = _help_buf.getvalue()
+emoji = [ch for ch in help_out if ord(ch) > 0x2B00 and
          unicodedata.category(ch) in ("So", "Sk")]
 check("в print_help нет эмодзи", not emoji)
 for c in ("gamestatus", "games", "stopgame", "waitgame", "shaders"):
-    check(f"справка упоминает '{c}'", c in help_src)
+    check(f"справка упоминает '{c}'", c in help_out)
 
 # ── 8. main(): exit-guard и статус в приглашении; живой smoke gamestate ──
 main_src = inspect.getsource(ui.main)

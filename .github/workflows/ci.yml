@@ -51,3 +51,4 @@ jobs:
           python tests/test_batch3_fixes.py
           python tests/test_batch4_fixes.py
           python tests/test_smooth.py
+          python tests/test_help.py
