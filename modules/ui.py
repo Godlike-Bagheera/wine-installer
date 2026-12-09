@@ -25,12 +25,14 @@ from modules.java import find_java, cmd_install_java
 from modules.minecraft import (
     cmd_minecraft, setup_fabulously_optimized, setup_optifine,
     setup_prism, setup_legacy, cmd_fo_autofix, setup_optimized_fps,
+    cmd_mc_server,
 )
 from modules.commands import (
     cmd_debug, cmd_debugreport, cmd_reset, cmd_vulkan, cmd_verify,
     cmd_update, cmd_desktop, cmd_log, cmd_settings, cmd_bin,
     cmd_steamfix, cmd_download,
     cmd_export, cmd_gpu_temp, cmd_free_games,
+    cmd_selfupdate, cmd_cleanup,
 )
 from modules.winetricks import cmd_fonts, download_winetricks
 from modules.gamemode import cmd_gamemode
@@ -114,6 +116,7 @@ def print_help():
     print(f"  {CYAN}shaders <URL>{RESET}       — пак по прямой ссылке (.zip)")
     print(f"  {CYAN}install-java{RESET}         — портативная JDK 17")
     print(f"  {CYAN}mc-doctor{RESET}            — диагностика сети Minecraft (TLS/DNS)")
+    print(f"  {CYAN}mc-server{RESET}            — портативный Paper-сервер для LAN")
     print(f"{BOLD}── Миры (Диск D, RED OS) ─────────────────────────{RESET}")
     print(f"  {CYAN}worlds{RESET}              — меню миров (диск D)")
     print(f"  {CYAN}saveworlds{RESET}          — сохранить миры на Диск D")
@@ -126,6 +129,8 @@ def print_help():
     print(f"  {CYAN}vulkan{RESET}              — проверка Vulkan")
     print(f"  {CYAN}verify{RESET}              — целостность")
     print(f"  {CYAN}update{RESET}              — переустановить Wine/DXVK")
+    print(f"  {CYAN}selfupdate{RESET}          — обновить сам лаунчер")
+    print(f"  {CYAN}cleanup{RESET}             — очистить кэш загрузок")
     print(f"  {CYAN}dxvk{RESET}                — только DXVK")
     print(f"  {CYAN}reset{RESET}               — удалить префикс")
     print(f"  {CYAN}bin{RESET}                 — содержимое bin/")
@@ -196,6 +201,9 @@ COMMAND_REGISTRY = {
     "фо-автофикс": lambda a="": cmd_fo_autofix(), "автофикс": lambda a="": cmd_fo_autofix(),
     "mc-doctor": lambda a="": cmd_mc_doctor(), "mcdoctor": lambda a="": cmd_mc_doctor(),
     "autofix": lambda a="": _cmd_autofix(), "автофиксигр": lambda a="": _cmd_autofix(),
+    "selfupdate": lambda a="": cmd_selfupdate(), "самообновление": lambda a="": cmd_selfupdate(),
+    "cleanup": lambda a="": cmd_cleanup(), "очистка": lambda a="": cmd_cleanup(),
+    "mc-server": lambda a="": cmd_mc_server(), "mcserver": lambda a="": cmd_mc_server(),
     "optifine": lambda a="": setup_optifine(), "оф": lambda a="": setup_optifine(),
     "майнкрафт optifine": lambda a="": setup_optifine(),
     "minecraft optifine": lambda a="": setup_optifine(),

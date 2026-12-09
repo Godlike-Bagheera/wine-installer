@@ -239,6 +239,108 @@ def cmd_update():
     wine_update()
 
 
+def _apply_update(root, app_dir, backup):
+    """Валидирует новый код (py_compile), бэкапит текущий и заменяет.
+
+    True — обновлено; False — отменено (нет файлов/код не компилируется).
+    Данные (~/wine-portable) не трогает — только modules/*.py и wine.py."""
+    import py_compile
+    new_modules = root / "modules"
+    new_wine = root / "wine.py"
+    if not new_modules.is_dir() or not new_wine.exists():
+        return False
+    for py in list(new_modules.glob("*.py")) + [new_wine]:
+        try:
+            py_compile.compile(str(py), doraise=True)
+        except Exception as e:
+            debug.dbg_exc(e, "selfupdate/validate")
+            return False
+    backup.mkdir(parents=True, exist_ok=True)
+    cur_modules = app_dir / "modules"
+    if cur_modules.is_dir():
+        shutil.copytree(cur_modules, backup / "modules", dirs_exist_ok=True)
+    if (app_dir / "wine.py").exists():
+        shutil.copy2(app_dir / "wine.py", backup / "wine.py")
+    cur_modules.mkdir(parents=True, exist_ok=True)
+    for py in new_modules.glob("*.py"):
+        shutil.copy2(py, cur_modules / py.name)
+    shutil.copy2(new_wine, app_dir / "wine.py")
+    return True
+
+
+def cmd_selfupdate():
+    """Самообновление лаунчера: свежий код с GitHub через gh-зеркала,
+    валидация compileall, бэкап и замена modules/*.py + wine.py."""
+    import tempfile
+    from modules.config import make_github_mirrors
+    from modules.download import download_file
+    from modules import net
+    info("Самообновление лаунчера...")
+    url = "https://github.com/Godlike-Bagheera/wine-installer/archive/refs/heads/main.tar.gz"
+    tmp = Path(tempfile.mkdtemp(prefix="wi_selfupdate_"))
+    arc = tmp / "update.tar.gz"
+    if not download_file(make_github_mirrors(url), arc, "Обновление лаунчера", min_size_mb=1):
+        err("Не удалось скачать обновление")
+        return False
+    stage = tmp / "stage"
+    try:
+        net.safe_extract_tar(arc, stage)
+    except Exception as e:
+        debug.dbg_exc(e, "selfupdate/extract")
+        err("Архив обновления повреждён")
+        return False
+    roots = [d for d in stage.iterdir() if d.is_dir()]
+    if not roots:
+        err("Пустой архив обновления")
+        return False
+    app_dir = Path(__file__).resolve().parent.parent
+    backup = WINE_DIR / f"launcher.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+    if not _apply_update(roots[0], app_dir, backup):
+        err("Обновление отменено: новый код не прошёл проверку")
+        return False
+    ok(f"Лаунчер обновлён. Бэкап: {backup}")
+    hint("Перезапусти лаунчер, чтобы применить обновление.")
+    return True
+
+
+_CLEANUP_ARCHIVES = ("dxvk.tar.gz", "jdk17.tar.gz", "jdk21.tar.gz")
+
+
+def _cleanup_candidates():
+    """Известный кэш загрузок в WINE_DIR (остатки архивов). Безопасные имена."""
+    return [WINE_DIR / n for n in _CLEANUP_ARCHIVES if (WINE_DIR / n).is_file()]
+
+
+def cmd_cleanup():
+    """Очистка кэша загрузок (остатки архивов dxvk/jdk) с подтверждением."""
+    cands = _cleanup_candidates()
+    if not cands:
+        ok("Нечего чистить — кэш загрузок пуст.")
+        return
+    total = sum(p.stat().st_size for p in cands)
+    info("Можно освободить:")
+    for p in cands:
+        print(f"  {p.name}  ({p.stat().st_size / 1024 / 1024:.1f} МБ)")
+    print(f"  Итого: {total / 1024 / 1024:.1f} МБ")
+    try:
+        ans = input("Удалить? [y/N]: ").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        ans = "n"
+    if ans not in ("y", "yes", "д", "да"):
+        info("Отменено.")
+        return
+    freed = 0
+    for p in cands:
+        try:
+            sz = p.stat().st_size
+            p.unlink()
+            freed += sz
+        except Exception as e:
+            debug.dbg_exc(e, "cleanup")
+    ok(f"Очищено: {freed / 1024 / 1024:.1f} МБ")
+
+
 # ═══════════════════════════════════════════════════════════════════
 #  ЯРЛЫКИ / ЛОГИ / НАСТРОЙКИ
 # ═══════════════════════════════════════════════════════════════════

@@ -27,4 +27,5 @@ test:
     - python tests/test_mock_ofps_luxium.py
     - python tests/test_batch1_fixes.py
     - python tests/test_batch2_fixes.py
+    - python tests/test_batch3_fixes.py
   allow_failure: false

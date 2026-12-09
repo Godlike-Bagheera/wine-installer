@@ -501,6 +501,8 @@ def setup_legacy_portable():
         if rc == 0:
             ok("Legacy Launcher завершён")
             hint(f"Лог: {log_path}")
+            hint("Для игры с друзьями по локалке: бесплатный аккаунт Ely.by")
+            hint("В LL: Тип аккаунта -> Ely.by; свой сервер для LAN: mc-server")
             return True
 
         warn(f"Java завершилась с кодом {rc}")
@@ -858,6 +860,64 @@ def prefetch_libraries(game_dir, vm):
     if got:
         ok(f"Библиотеки: скачано {got}")
     return got
+
+
+def cmd_mc_server():
+    """Портативный Paper-сервер для LAN: качает paperclip в mc-server/,
+    кладёт eula.txt (false) и start.sh. EULA не принимает и сервер не запускает."""
+    srv = WINE_DIR / "mc-server"
+    srv.mkdir(parents=True, exist_ok=True)
+    try:
+        ver = input("Версия MC для сервера [1.20.1]: ").strip() or "1.20.1"
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return False
+    api = f"https://api.papermc.io/v2/projects/paper/versions/{ver}/builds"
+    try:
+        data = _http_get_json(api)
+    except Exception as e:
+        debug.dbg_exc(e, "mc_server/api")
+        err(f"Paper API недоступен: {e}")
+        hint("Скачай paperclip вручную: https://papermc.io/downloads")
+        return False
+    builds = data.get("builds", [])
+    if not builds:
+        err("Нет сборок Paper для этой версии")
+        return False
+    b = builds[-1]
+    dl = b.get("downloads", {}).get("application", {})
+    name, sha256 = dl.get("name"), dl.get("sha256")
+    if not name:
+        err("Нет файла сборки")
+        return False
+    url = (f"https://api.papermc.io/v2/projects/paper/versions/{ver}"
+           f"/builds/{b['build']}/downloads/{name}")
+    dest = srv / "paperclip.jar"
+    info(f"Качаю Paper {ver} build {b['build']}...")
+    if not download_file([("PaperMC", url)], dest, "Paper server", min_size_mb=10):
+        err("Не удалось скачать Paper")
+        return False
+    if sha256:
+        from modules.hash_utils import verify_sha256
+        if not verify_sha256(dest, sha256)[0]:
+            err("SHA-256 Paper не совпал — удаляю битый файл")
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            return False
+    (srv / "eula.txt").write_text("eula=false\n", encoding="utf-8")
+    start = srv / "start.sh"
+    start.write_text(
+        "#!/bin/sh\n# Прими EULA (eula.txt -> eula=true) перед запуском\n"
+        'cd "$(dirname "$0")"\njava -Xmx2G -jar paperclip.jar nogui\n',
+        encoding="utf-8")
+    start.chmod(0o755)
+    ok(f"Сервер готов: {srv}")
+    hint("1) Прими EULA: в eula.txt поставь eula=true")
+    hint("2) Запусти: ./start.sh (или java -jar paperclip.jar)")
+    hint("Для LAN с друзьями: server.properties -> online-mode=false")
+    return True
 
 
 def finish_version_install(game_dir, mc_version, version_id):

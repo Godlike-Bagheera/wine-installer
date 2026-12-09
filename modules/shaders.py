@@ -597,6 +597,40 @@ def install_mod_from_zip(zip_path, mc_dir=None):
     return dest
 
 
+# Лёгкие паки для встроенной/слабой графики (Intel UHD/Iris): играбельный FPS
+# там, где Complementary/BSL кладут систему. Рекомендация, не авто-установка.
+LOW_END_SHADERS = [
+    ("MakeUp Ultra Fast", "максимальный FPS, минимальные эффекты"),
+    ("Sildur's Enhanced Default", "лёгкое улучшение ванильной картинки"),
+    ("Potato Shaders", "для совсем слабых ПК"),
+]
+
+
+def _weak_gpu():
+    """Эвристика: встроенная графика Intel (UHD/Iris/HD/Xe) — слабая для шейдеров.
+
+    Best-effort: нет vulkaninfo/не распарсилось -> False. Кэш на сессию."""
+    cached = getattr(_weak_gpu, "_cache", None)
+    if cached is not None:
+        return cached
+    result = False
+    exe = shutil.which("vulkaninfo")
+    if exe:
+        try:
+            r = subprocess.run([exe, "--summary"], capture_output=True,
+                               text=True, timeout=10)
+            out = (r.stdout or "") + (r.stderr or "")
+            m = re.search(r"deviceName\s*=\s*(.+)", out)
+            if m:
+                name = m.group(1).lower()
+                if "intel" in name and any(k in name for k in ("uhd", "iris", "hd graphics", "xe")):
+                    result = True
+        except Exception:
+            result = False
+    _weak_gpu._cache = result
+    return result
+
+
 def cmd_shaders(arg=""):
     """Команда shaders / шейдеры — интерактивная установка шейдер-пака.
 
@@ -606,6 +640,10 @@ def cmd_shaders(arg=""):
     """
     arg = (arg or "").strip()
     print(f"\n{BOLD}═══ УСТАНОВКА ШЕЙДЕРОВ ═══{RESET}")
+    if _weak_gpu():
+        hint("Встроенная графика Intel: для стабильных FPS советую лёгкие паки:")
+        for nm, ds in LOW_END_SHADERS:
+            hint(f"  - {nm}: {ds}")
     mc, version = pick_target_mc()
     if mc is None:
         err("Папка .minecraft не найдена.")

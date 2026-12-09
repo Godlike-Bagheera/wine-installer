@@ -221,6 +221,7 @@ EXPECTED_COMMANDS = [
     "worlds", "saveworlds", "loadworlds",
     "gamestatus", "stopgame", "waitgame", "games", "shaders",
     "fo-autofix", "mc-doctor", "autofix",
+    "selfupdate", "cleanup", "mc-server",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------
