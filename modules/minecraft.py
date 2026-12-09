@@ -13,7 +13,7 @@ from pathlib import Path
 from modules import debug, state
 from modules.colors import ok, info, warn, err, hint, CYAN, YELLOW, MAGENTA, BOLD, RESET
 from modules.config import (
-    WINE_DIR, LOG_DIR, PRISM_DIR, PRISM_URL, WINE_PREFIX,
+    WINE_DIR, LOG_DIR, PRISM_DIR, PRISM_URL, WINE_PREFIX, HOME,
     FO_GITHUB_API, OPTIFINE_PAGE, FABRIC_META, FABRIC_MAVEN,
     MOJANG_VERSION_MANIFEST, MOJANG_RESOURCES, make_github_mirrors,
     LEGACY_JAR_MIRRORS, LEGACY_JAR_MIN_SIZE,
@@ -30,7 +30,7 @@ from modules.config import (
 )
 from modules import net
 from modules.download import download_file
-from modules.hash_utils import verify_sha512, verify_sha1, copy_to_clipboard
+from modules.hash_utils import verify_sha512, verify_sha1, verify_sha256, copy_to_clipboard
 from modules.java import find_java, install_portable_java, cmd_install_java
 from modules.prefix import choose_minecraft_dir
 
@@ -256,42 +256,148 @@ def _java_env_with_truststore():
 # ═══════════════════════════════════════════════════════════════════
 
 def _is_executable_candidate(name):
-    """Имена исполняемых файлов portable-сборки Prism (без расширения)."""
-    return name in ("PrismLauncher", "AppRun") or \
-        re.fullmatch(r"PrismLauncher(\.linux)?(-x86_64)?", name) is not None
+    """Имена исполняемых файлов portable-сборки Prism (без расширения).
+
+    Prism 11+ собирается через sharun: бинарник называется строчным
+    prismlauncher, обёртка лежит в bin/, настоящий ELF — в shared/bin/.
+    Старые имена (PrismLauncher, AppRun) оставлены для старых сборок.
+    """
+    low = name.lower()
+    return low in ("prismlauncher", "apprun") or \
+        re.fullmatch(r"prismlauncher(\.linux)?(-x86_64)?", low) is not None
+
+
+def _prism_exe_rank(p):
+    """Приоритет: обёртка bin/prismlauncher > корневой бинарник старых
+    сборок > голый ELF shared/bin/prismlauncher (напрямую не запускается —
+    без обёртки не видит библиотеки, PrismLauncher#4518)."""
+    parts = [x.lower() for x in p.parts]
+    if "shared" in parts:
+        return 2
+    if "bin" in parts:
+        return 0
+    return 1
 
 
 def _find_prism_exe():
-    """Ищет НАСТОЯЩИЙ бинарник лаунчера среди файлов (не папок!).
+    """Ищет ПРАВИЛЬНЫЙ исполняемый файл Prism (файл, не папку).
 
-    Раньше условие `f.startswith("PrismLauncher")` матчило и директории
-    вида `PrismLauncherIcons/` — chmod применялся к папке, а пользователю
-    показывался путь до неё вместо исполняемого файла, и «открыть»
-    такой «лаунчер» было невозможно. Теперь берём только файлы и только
-    точные имена бинарников; если файлов-кандидатов несколько — самый
-    крупный ELF (реальный бинарник больше любых заглушек/скриптов).
+    В sharun-сборках (Prism 11+) запускать нужно обёртку bin/prismlauncher:
+    голый shared/bin/prismlauncher падает с 'libtomlplusplus.so.3: cannot
+    open shared object file' — библиотеки подключает именно обёртка.
     """
     candidates = []
     for root, dirs, files in os.walk(PRISM_DIR):
         for f in files:
-            p = Path(root) / f
             if not _is_executable_candidate(f):
                 continue
+            p = Path(root) / f
             try:
                 if not p.is_file():
                     continue
                 size = p.stat().st_size
             except OSError:
                 continue
-            candidates.append((size, p))
+            candidates.append((_prism_exe_rank(p), -size, p))
     if not candidates:
         return None
-    candidates.sort(key=lambda t: t[0], reverse=True)
-    return candidates[0][1]
+    candidates.sort(key=lambda t: (t[0], t[1]))
+    return candidates[0][2]
+
+
+def _prism_root(exe):
+    """Корень portable-сборки по пути к исполняемому файлу.
+
+    Для голого ELF из shared/bin корень — папка НАД shared, а не над bin.
+    """
+    low = [x.lower() for x in exe.parts]
+    if "shared" in low:
+        i = low.index("shared")
+        return Path(*exe.parts[:i])
+    if exe.parent.name.lower() == "bin":
+        return exe.parent.parent
+    return exe.parent
+
+
+def _prism_libs_ok(exe):
+    """sharun-сборка полна? В shared/lib обязан быть libtomlplusplus
+    (PrismLauncher#4518: в 10.x portable его не было — сборка битая)."""
+    shared_lib = _prism_root(exe) / "shared" / "lib"
+    if not shared_lib.is_dir():
+        return True                      # старый layout — не проверяем
+    return any(shared_lib.glob("libtomlplusplus.so*"))
+
+
+def _prism_env(exe):
+    """Env для запуска. Обёртке sharun ничего не нужно; голому ELF из
+    shared/bin скармливаем LD_LIBRARY_PATH из shared/lib (+ lib.path)."""
+    env = os.environ.copy()
+    if "shared" not in [x.lower() for x in exe.parts]:
+        return env
+    root = _prism_root(exe)
+    lib_dirs = [root / "shared" / "lib", root / "lib"]
+    lib_path = root / "shared" / "lib" / "lib.path"
+    try:
+        if lib_path.is_file():
+            for line in lib_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("+"):
+                    lib_dirs.append(lib_path.parent / line[1:])
+    except OSError:
+        pass
+    paths = [str(d) for d in lib_dirs if d.is_dir()]
+    existing = env.get("LD_LIBRARY_PATH", "")
+    if existing:
+        paths.append(existing)
+    env["LD_LIBRARY_PATH"] = ":".join(paths)
+    return env
+
+
+def _prism_prepare_launch(exe):
+    """chmod +x обёрток, подсказка правильного запуска и предложение запуска."""
+    try:
+        exe.chmod(0o755)
+    except OSError as e:
+        debug.dbg_exc(e, "setup_prism/chmod")
+    root = _prism_root(exe)
+    extra = [root / "sharun"]
+    bin_dir = root / "bin"
+    if bin_dir.is_dir():
+        extra += list(bin_dir.iterdir())
+    for p in extra:
+        try:
+            if p.is_file():
+                p.chmod(0o755)
+        except OSError as e:
+            debug.dbg_exc(e, "setup_prism/chmod")
+    ok(f"Prism: {exe}")
+    hint(f"Запусти: {exe}")
+    if _prism_exe_rank(exe) >= 2:
+        hint("Это голый ELF — запускай обёртку bin/prismlauncher, если она есть")
+    try:
+        answer = input(f"{YELLOW}Запустить Prism сейчас? [Y/n]: {RESET}").strip().lower()
+    except (KeyboardInterrupt, EOFError):
+        print()
+        return
+    if answer in ("", "y", "yes", "д", "да"):
+        try:
+            subprocess.Popen([str(exe)], env=_prism_env(exe), cwd=str(root),
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            ok("Prism запущен")
+        except Exception as e:
+            debug.dbg_exc(e, "setup_prism/run")
+            err(f"Не запустить: {e}")
 
 
 def setup_prism():
     info(f"{BOLD}Установка Prism Launcher{RESET}")
+    # Уже установлено и сборка полная — не качаем 64 МБ заново.
+    existing = _find_prism_exe()
+    if existing and _prism_libs_ok(existing) and os.environ.get("WI_FORCE_PRISM") != "1":
+        ok("Prism уже установлен")
+        _prism_prepare_launch(existing)
+        return True
     archive = WINE_DIR / "prism.tar.gz"
     # Зеркала: раньше качали ТОЛЬКО напрямую с github.com — в медленных/
     # блокирующих сетях Prism не скачивался вообще. Добавлены прокси-зеркала
@@ -309,12 +415,7 @@ def setup_prism():
         return False
     exe = _find_prism_exe()
     if exe:
-        try:
-            exe.chmod(0o755)  # на случай архива без флага +x у бинарника
-        except OSError as e:
-            debug.dbg_exc(e, "setup_prism/chmod")
-        ok(f"Prism: {exe}")
-        hint(f"Запусти: {exe}")
+        _prism_prepare_launch(exe)
         return True
     err("PrismLauncher не найден")
     return False
@@ -385,8 +486,147 @@ def _diagnose_legacy_log(p):
         warn("Причина: соединение не установлено (ConnectException).")
         hint("Хост/порт блокируется прокси. Запусти: mc-doctor")
         found = True
+    if 'this.http" is null' in text or "g_uri_get_scheme" in text or "couldn't fetch updatemeta" in text:
+        warn("Причина: системный прокси Java сломан (GLib/GIO) — NPE в HttpURLConnection.")
+        hint("Обнови installer (selfupdate): прокси передаётся явно через tl.bootargs")
+        hint("Проверь: env | grep -i proxy; gsettings get org.gnome.system.proxy mode")
+        found = True
+    if "launchernotfoundexception" in text:
+        warn("Причина: bootstrap не получил ядро лаунчера (legacy.jar).")
+        hint("Перезапусти legacy: installer кладёт ~/.tlauncher/bin/legacy.jar через Python")
+        found = True
     if not found:
         hint("Причина не распознана автоматически. Запусти: mc-doctor")
+
+
+def _detect_proxy():
+    """Прокси, который реально использует Python (env), затем gsettings.
+
+    Java с -Djava.net.useSystemProxies=true на школьных RED OS ломается:
+    GIO-резолвер возвращает битый прокси (GLib-CRITICAL g_uri_get_scheme),
+    HttpURLConnection падает с NPE 'this.http is null'. Поэтому прокси
+    передаём в Java явно, а системный резолвер отключаем.
+    """
+    for var in ("https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY",
+                "all_proxy", "ALL_PROXY"):
+        val = os.environ.get(var, "").strip()
+        if not val:
+            continue
+        if "://" not in val:
+            val = "http://" + val
+        try:
+            u = urllib.parse.urlparse(val)
+            if u.hostname:
+                return u.hostname, u.port or 80
+        except ValueError:
+            continue
+    try:
+        r = subprocess.run(["gsettings", "get", "org.gnome.system.proxy", "mode"],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and "manual" in r.stdout:
+            h = subprocess.run(["gsettings", "get", "org.gnome.system.proxy.http", "host"],
+                               capture_output=True, text=True, timeout=5)
+            pt = subprocess.run(["gsettings", "get", "org.gnome.system.proxy.http", "port"],
+                                capture_output=True, text=True, timeout=5)
+            host = h.stdout.strip().strip("'\"")
+            port = pt.stdout.strip()
+            if host and port.isdigit() and int(port) > 0:
+                return host, int(port)
+    except Exception as e:
+        debug.dbg_exc(e, "_detect_proxy/gsettings")
+    return None
+
+
+def _write_legacy_bootargs(boot_dir, truststore=None):
+    """tl.bootargs — JVM-аргументы для ДОЧЕРНЕГО процесса Legacy Launcher.
+
+    BootstrapStarter добавляет их в конец командной строки (после своего
+    -Djava.net.useSystemProxies=true — наш false перебивает), а
+    BoostrapRestarter.cleanupEnvironment вырезает JAVA_TOOL_OPTIONS /
+    _JAVA_OPTIONS / JDK_JAVA_OPTIONS — поэтому truststore и прокси,
+    переданные через env, до дочернего JVM НЕ доходят. Файл читается из
+    рабочей папки (tlauncher.bootstrap.dir, по умолчанию '.') — запускаем
+    java с cwd=boot_dir.
+    """
+    lines = [
+        "# wine-installer: аргументы дочернего JVM Legacy Launcher",
+        "-Djava.net.useSystemProxies=false",
+    ]
+    proxy = _detect_proxy()
+    if proxy:
+        host, port = proxy
+        lines += [
+            f"-Dhttp.proxyHost={host}",
+            f"-Dhttp.proxyPort={port}",
+            f"-Dhttps.proxyHost={host}",
+            f"-Dhttps.proxyPort={port}",
+            "-Dhttp.nonProxyHosts=localhost|127.*|[::1]",
+        ]
+        info(f"Прокси для Java: {host}:{port}")
+    if truststore:
+        lines += [
+            f"-Djavax.net.ssl.trustStore={truststore}",
+            f"-Djavax.net.ssl.trustStorePassword={SYSTEM_TRUSTSTORE_PASSWORD}",
+            "-Djavax.net.ssl.trustStoreType=JKS",
+        ]
+    for name in ("tl.bootargs", "tlauncher.bootargs"):
+        try:
+            state.atomic_write_text(boot_dir / name, "\n".join(lines) + "\n")
+        except Exception as e:
+            debug.dbg_exc(e, "_write_legacy_bootargs")
+
+
+def _prefetch_legacy_launcher_jar():
+    """Страховка: кладёт ядро лаунчера (legacy.jar) в ~/.tlauncher/bin
+    силами Python. Если Java-bootstrap не достучится до bootstrap.llaun.ch
+    (прокси/блокировка), LocalLauncher подхватит готовый jar и лаунчер
+    запустится. Формат meta: 256 байт RSA-подписи + 'gzip:' + gzip JSON.
+    """
+    dest_dir = HOME / ".tlauncher" / "bin"
+    dest = dest_dir / "legacy.jar"
+    if dest.exists() and dest.stat().st_size > LEGACY_JAR_MIN_SIZE:
+        return True
+    meta = None
+    for host in ("bootstrap.llaun.ch", "bootstrap.legacylauncher.ru"):
+        url = f"https://{host}/legacy/bootstrap.json.mgz.signed"
+        try:
+            with _http_get(url, timeout=20) as r:
+                blob = r.read()
+            body = blob[256:]
+            if body[:5] == b"gzip:":
+                import gzip
+                body = gzip.decompress(body[5:])
+            elif body[:5] == b"bzip:":
+                import bz2
+                body = bz2.decompress(body[5:])
+            meta = json.loads(body)
+            break
+        except Exception as e:
+            debug.dbg_exc(e, f"_prefetch_legacy/meta/{host}")
+    if not meta:
+        return False
+    entry = meta.get("launcher") or {}
+    urls = [u for u in (entry.get("url") or []) if u.startswith("https://")]
+    checksum = (entry.get("checksum") or "").lower()
+    if not urls:
+        return False
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dest_dir / "legacy.jar.part"
+    mirrors = [(urllib.parse.urlparse(u).hostname or u, u) for u in urls]
+    if not download_file(mirrors, tmp, "Legacy Launcher (ядро)", min_size_mb=1, silent=True):
+        return False
+    if checksum:
+        ok_hash, _actual = verify_sha256(tmp, checksum)
+        if not ok_hash:
+            warn("SHA-256 ядра Legacy Launcher не совпал — удаляю битый файл")
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+            return False
+    tmp.replace(dest)
+    ok(f"Ядро Legacy Launcher подготовлено: {dest}")
+    return True
 
 
 def setup_legacy_portable():
@@ -465,6 +705,20 @@ def setup_legacy_portable():
             f"-Djavax.net.ssl.trustStoreType=JKS"
         )
         ok(f"SSL truststore (mc-doctor): {fixed_ts}")
+    # 5.5. Аргументы дочернему JVM (restarter вырезает JAVA_TOOL_OPTIONS):
+    # отключаем битый системный прокси, передаём явный прокси и truststore.
+    boot_dir = jar_path.parent
+    ts_for_child = None
+    if fixed_ts.exists():
+        ts_for_child = str(fixed_ts)
+    elif truststore and _truststore_ok(truststore):
+        ts_for_child = str(truststore)
+    _write_legacy_bootargs(boot_dir, ts_for_child)
+    # 5.6. Страховка: ядро лаунчера качаем Python'ом (Java-сеть может быть сломана)
+    try:
+        _prefetch_legacy_launcher_jar()
+    except Exception as e:
+        debug.dbg_exc(e, "setup_legacy_portable/prefetch")
     print()
 
     # 6. Запуск с логированием вывода в LOG_DIR/legacy_<stamp>.log
@@ -483,7 +737,7 @@ def setup_legacy_portable():
             with open(log_path, "w", encoding="utf-8", errors="replace") as logf:
                 r = subprocess.run(
                     [java_bin, "-jar", str(jar_path)],
-                    env=env, check=False,
+                    env=env, cwd=str(boot_dir), check=False,
                     stdout=logf, stderr=subprocess.STDOUT,
                 )
             rc = r.returncode
