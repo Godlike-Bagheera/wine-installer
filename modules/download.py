@@ -1,4 +1,5 @@
 """Скачивание с мультизеркал, докачкой, slow-mode, aria2c, HEAD-проверкой."""
+import hashlib
 import json
 import os
 import re
@@ -144,6 +145,35 @@ def github_api_asset_mirrors(url):
     except Exception as e:
         debug.dbg_exc(e, "github_api_asset_mirrors")
     return []
+
+
+def github_asset_sha256(url):
+    """SHA-256 релизного ассета из API (поле digest 'sha256:...'). None если нет.
+
+    Универсально для любой версии: digest публикуется GitHub для каждого
+    ассета. Best-effort: ошибка сети/нет digest -> None (проверку пропускаем).
+    """
+    parts = _github_release_parts(url)
+    if not parts:
+        return None
+    owner_repo, tag, fname = parts
+    api = f"https://api.github.com/repos/{owner_repo}/releases/tags/{tag}"
+    headers = {"User-Agent": "wine-installer", "Accept": "application/vnd.github+json"}
+    tok = _gh_token()
+    if tok:
+        headers["Authorization"] = f"token {tok}"
+    try:
+        req = urllib.request.Request(api, headers=headers)
+        with open_checked(req, 20) as r:
+            data = json.loads(r.read(4 * 1024 * 1024).decode("utf-8", "replace"))
+        for asset in data.get("assets", []):
+            if asset.get("name") == fname:
+                dig = asset.get("digest") or ""
+                if dig.startswith("sha256:"):
+                    return dig.split(":", 1)[1].strip().lower()
+    except Exception as e:
+        debug.dbg_exc(e, "github_asset_sha256")
+    return None
 
 
 def _insecure_fallback_allowed():
@@ -383,7 +413,22 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
             r.close()
         except Exception as e:
             debug.dbg_exc(e, "download")
-def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
+def _sha256_match(dest, expected):
+    """SHA-256 файла == expected (регистронезависимо). Пустой expected -> True."""
+    if not expected:
+        return True
+    try:
+        h = hashlib.sha256()
+        with open(dest, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest().lower() == expected.strip().lower()
+    except Exception as e:
+        debug.dbg_exc(e, "download/sha256_match")
+        return False
+
+
+def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None):
     WINE_DIR.mkdir(parents=True, exist_ok=True)
     # Проверка свободного места заранее: понятная ошибка, а не срыв посреди
     # закачки/распаковки. best-effort: disk_usage недоступен — не блокируем.
@@ -410,12 +455,28 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
     # реальные артефакты (jar, mrpack, tar.gz) всё равно больше.
     min_size = max(min_size_mb * 1024 * 1024, 1024)
 
+    def _ok_file(check_html=True):
+        """Файл валиден: размер + магия + (HTML) + (SHA-256). При несовпадении
+        sha256 — удаляем, чтобы следующее зеркало перекачало (этап 6)."""
+        if not (dest.exists() and dest.stat().st_size >= min_size
+                and _looks_binary(dest)):
+            return False
+        if check_html and _looks_html(dest):
+            return False
+        if sha256 and not _sha256_match(dest, sha256):
+            debug.dbg(f"download_file: {dest.name} sha256 не совпал — удаляю")
+            try:
+                dest.unlink()
+            except Exception as e:
+                debug.dbg_exc(e, "download/sha256-unlink")
+            return False
+        return True
+
     # Ранний выход: файл уже скачан полностью. Для бинарных архивов
     # (jar/zip/tar.gz/mrpack) проверяем «магические» байты — иначе
     # HTML-заглушка от прокси, лежащая в кэше, считалась бы успешной
     # закачкой и ломала установку на этапе распаковки.
-    if dest.exists() and dest.stat().st_size >= min_size and _looks_binary(dest) \
-            and not _looks_html(dest):
+    if _ok_file():
         if not silent:
             info(f"{label}: уже скачан ({dest.stat().st_size / 1024 / 1024:.1f} МБ)")
         return True
@@ -437,16 +498,14 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
         else:
             start_time = time.time()
             result = download_with_aria2(url, dest, silent=silent)
-            if result is True and dest.exists() and dest.stat().st_size >= min_size \
-                    and _looks_binary(dest):
+            if result is True and _ok_file(check_html=False):
                 elapsed = time.time() - start_time
                 if elapsed > 0:
                     remember_mirror_speed(name, (dest.stat().st_size / 1024) / elapsed)
                 return True
     for name, url in mirrors_sorted:
         if try_download_manual(name, url, dest, silent=silent):
-            if dest.exists() and dest.stat().st_size >= min_size \
-                    and _looks_binary(dest) and not _looks_html(dest):
+            if _ok_file():
                 return True
             if dest.exists() and (not _looks_binary(dest) or _looks_html(dest)):
                 # зеркало отдало HTML вместо бинарника — чистим и идём дальше
@@ -465,8 +524,7 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
         for aname, aurl in api_mirrors:
             debug.dbg(f"download_file: API-фолбэк ассета {aname}")
             if try_download_manual(aname, aurl, dest, silent=silent):
-                if dest.exists() and dest.stat().st_size >= min_size \
-                        and _looks_binary(dest) and not _looks_html(dest):
+                if _ok_file():
                     return True
         break
     if not silent:

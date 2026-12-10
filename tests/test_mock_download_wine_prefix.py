@@ -604,6 +604,7 @@ check("для unknown-size печатает 'скачиваю...'", "dxvk" in ou
 
 
 print("== 9. modules/wine.py (модуль) ==")
+download.github_asset_sha256 = lambda url: None  # этап 6: SHA-256 без сети в тесте
 wt = TMP / "winemod"
 wt.mkdir(parents=True, exist_ok=True)
 WINE_BIN_T = wt / "wine.AppImage"
@@ -620,7 +621,7 @@ try:
     # 9.1 download_wine: успех -> chmod 755; провал -> chmod не трогает
     captured = {}
 
-    def df_ok(mirrors, dest, label, min_size_mb=10, silent=False):
+    def df_ok(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None):
         captured["args"] = (list(mirrors), dest, label, min_size_mb)
         dest.write_bytes(b"#!/bin/sh\n")
         dest.chmod(0o644)
@@ -671,7 +672,7 @@ try:
     shutil.rmtree(DXVK_DIR_T)
     archive_holder = {}
 
-    def df_archive(mirrors, dest, label, min_size_mb=10, silent=False):
+    def df_archive(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None):
         archive_holder["mirrors"] = list(mirrors)
         archive_holder["label"] = label
         dest.write_bytes(tar_gz_bytes())
@@ -701,7 +702,7 @@ try:
     # 9.5 download_dxvk: битый архив (скачался, но распасть нельзя) -> False
     shutil.rmtree(DXVK_DIR_T)
 
-    def df_corrupt(mirrors, dest, label, min_size_mb=10, silent=False):
+    def df_corrupt(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None):
         dest.write_bytes(b"this is not a tar.gz at all")
         return True
 

@@ -61,7 +61,9 @@ def download_dxvk(silent=False):
         if not silent:
             info(f"{CYAN}Пробую {version}{RESET}")
         mirrors = make_dxvk_mirrors(version)
-        if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent):
+        from modules.download import github_asset_sha256
+        sha = github_asset_sha256(mirrors[0][1])
+        if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent, sha256=sha):
             success = True
             break
         # Недокачанный архив одной версии нельзя «докачивать» по Range из
@@ -317,8 +319,10 @@ def download_vkd3d(silent=False):
         info("Скачиваю VKD3D-Proton (D3D12→Vulkan)...\n")
     archive = WINE_DIR / "vkd3d.archive"
     mirrors = make_vkd3d_mirrors(VKD3D_VERSION)
+    from modules.download import github_asset_sha256
+    sha = github_asset_sha256(mirrors[0][1])
     if not download_file(mirrors, archive, f"VKD3D-Proton {VKD3D_VERSION}",
-                         min_size_mb=2, silent=silent):
+                         min_size_mb=2, silent=silent, sha256=sha):
         return False
     try:
         net.extract_archive_auto(archive, WINE_DIR)
