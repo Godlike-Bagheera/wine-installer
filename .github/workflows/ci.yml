@@ -54,3 +54,4 @@ jobs:
           python tests/test_smooth.py
           python tests/test_help.py
           python tests/test_torrent.py
+          python tests/test_autofix_modules.py
