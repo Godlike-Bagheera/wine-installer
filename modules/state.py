@@ -14,6 +14,7 @@ QUIET_MODE = False
 
 # Runtime-носители пользовательских настроек (см. DEFAULT_SETTINGS в config.py)
 USE_DXVK_HUD = False
+USE_DXVK_GPLASYNC = False
 USE_MANGOHUD = False
 USE_GAMESCOPE = False
 USE_TTS_NOTIFY = False

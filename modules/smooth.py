@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from modules import debug
+from modules import state
 from modules import vulkan_probe
 from modules.colors import ok, info, warn, err, hint, BOLD, RESET
 from modules.config import HOME, LOG_DIR, DXVK_DIR, WINE_BIN
@@ -336,6 +337,35 @@ def dxvk_active(prefix, wine_bin=None):
     return files_ok
 
 
+def _ensure_dxvk_conf():
+    """dxvk.conf с Graphics Pipeline Library (DXVK 2.x). Идемпотентно.
+
+    GPL уменьшает фризы при компиляции шейдеров. Опция игнорируется
+    DXVK 1.x — дефолт не ломается. Общий файл через DXVK_CONFIG_FILE.
+    """
+    conf = CACHE_DIR / "dxvk.conf"
+    text = ("# wine-installer: Graphics Pipeline Library (DXVK 2.x)\n"
+            "dxvk.enableGraphicsPipelineLibrary = True\n")
+    try:
+        if not conf.exists() or conf.read_text(encoding="utf-8") != text:
+            conf.parent.mkdir(parents=True, exist_ok=True)
+            conf.write_text(text, encoding="utf-8")
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/dxvk-conf-write")
+    return conf
+
+
+_gplasync_warned = False
+
+
+def _warn_gplasync_once():
+    global _gplasync_warned
+    if not _gplasync_warned:
+        _gplasync_warned = True
+        warn("DXVK async (gplasync): возможны графические артефакты/поп-ин "
+             "шейдеров; работает только на async-форках DXVK")
+
+
 def smooth_env(use_dxvk=True, exe_path=None, hud=""):
     """Единый набор оптимизаций для ЛЮБОЙ Wine-игры."""
     env = get_wine_env(use_dxvk=use_dxvk, exe_path=exe_path)
@@ -370,6 +400,26 @@ def smooth_env(use_dxvk=True, exe_path=None, hud=""):
             (CACHE_DIR / sub).mkdir(parents=True, exist_ok=True)
         except Exception as e:
             debug.dbg_exc(e, "smooth/cache")
+    # --- Антифриз: GPL + кэш шейдеров + LAA (этап 3) ---
+    if use_dxvk:
+        env["DXVK_STATE_CACHE"] = "1"
+        try:
+            conf = _ensure_dxvk_conf()
+            env["DXVK_CONFIG_FILE"] = str(conf)
+            env.setdefault("DXVK_CONFIG", "dxvk.enableGraphicsPipelineLibrary = True")
+        except Exception as e:
+            debug.dbg_exc(e, "smooth/dxvk-conf")
+        if getattr(state, "USE_DXVK_GPLASYNC", False):
+            env["DXVK_ASYNC"] = "1"
+            _warn_gplasync_once()
+    # LAA для 32-битных exe: старые игры упираются в 2 ГБ адресного пространства.
+    if exe_path is not None:
+        try:
+            from modules import d3d_detect
+            if d3d_detect.detect(exe_path).get("bits") == 32:
+                env["WINE_LARGE_ADDRESS_AWARE"] = "1"
+        except Exception as e:
+            debug.dbg_exc(e, "smooth/laa")
     return env
 
 

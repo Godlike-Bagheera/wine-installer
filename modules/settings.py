@@ -48,6 +48,7 @@ def apply_settings():
     s = load_settings()
     state.QUIET_MODE = bool(s.get("quiet_mode", False))
     state.USE_DXVK_HUD = bool(s.get("use_dxvk_hud", False))
+    state.USE_DXVK_GPLASYNC = bool(s.get("use_dxvk_gplasync", False))
     state.USE_MANGOHUD = bool(s.get("use_mangohud", False))
     state.USE_GAMESCOPE = bool(s.get("use_gamescope", False))
     state.USE_TTS_NOTIFY = bool(s.get("use_tts_notify", False))

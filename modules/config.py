@@ -236,6 +236,7 @@ DEFAULT_SETTINGS = {
     "use_gamemode": False,
     "debug_mode": False,
     "use_dxvk_hud": False,
+    "use_dxvk_gplasync": False,
     "use_mangohud": False,
     "use_gamescope": False,
     "use_tts_notify": False,
