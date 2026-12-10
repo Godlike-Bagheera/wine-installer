@@ -24,9 +24,10 @@ from modules.launcher import (
 from modules.java import find_java, cmd_install_java
 from modules.minecraft import (
     cmd_minecraft, setup_fabulously_optimized, setup_optifine,
-    setup_prism, setup_legacy, cmd_fo_autofix, setup_optimized_fps,
+    setup_prism, setup_legacy, cmd_fo_autofix,
     cmd_mc_server,
 )
+from modules.modpacks import cmd_optpacks
 from modules.commands import (
     cmd_debug, cmd_debugreport, cmd_reset, cmd_vulkan, cmd_verify,
     cmd_update, cmd_desktop, cmd_log, cmd_settings, cmd_bin,
@@ -140,10 +141,10 @@ COMMAND_REGISTRY = {
     "fo": lambda a="": setup_fabulously_optimized(),
     "майнкрафт fo": lambda a="": setup_fabulously_optimized(),
     "minecraft fo": lambda a="": setup_fabulously_optimized(),
-    "ofps": lambda a="": setup_optimized_fps(),
-    "оптимизированныйфпс": lambda a="": setup_optimized_fps(),
-    "майнкрафт ofps": lambda a="": setup_optimized_fps(),
-    "minecraft ofps": lambda a="": setup_optimized_fps(),
+    "optpacks": lambda a="": cmd_optpacks(),
+    "сборки": lambda a="": cmd_optpacks(),
+    "майнкрафт сборки": lambda a="": cmd_optpacks(),
+    "minecraft optpacks": lambda a="": cmd_optpacks(),
     "fo-autofix": lambda a="": cmd_fo_autofix(), "foautofix": lambda a="": cmd_fo_autofix(),
     "фо-автофикс": lambda a="": cmd_fo_autofix(),
     # «автофикс» — починка игры (как английский autofix в справке),

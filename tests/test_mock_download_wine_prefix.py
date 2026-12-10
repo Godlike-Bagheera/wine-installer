@@ -732,7 +732,8 @@ try:
         check("x32 dll -> syswow64 (64-битный префикс)", (wow64 / "d3d9.dll").exists())
         marker = PREFIX_T / ".dxvk_installed"
         check("маркер .dxvk_installed записан",
-              marker.read_text(encoding="utf-8").strip() == str(DXVK_DIR_T))
+              marker.read_text(encoding="utf-8").strip()
+              == f"{DXVK_DIR_T}:{wine._dxvk_branch_tag()}")
         check("повторный вызов идемпотентен (по маркеру)",
               wine.install_dxvk_to_wine() is True)
 

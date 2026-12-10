@@ -45,7 +45,7 @@ jobs:
           python tests/test_worlds.py
           python tests/test_shader_mod_fixes.py
           python tests/test_mock_download_wine_prefix.py
-          python tests/test_mock_ofps_luxium.py
+          python tests/test_modpacks.py
           python tests/test_batch1_fixes.py
           python tests/test_batch2_fixes.py
           python tests/test_batch3_fixes.py

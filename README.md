@@ -1,7 +1,7 @@
 # Wine Installer + Game Launcher
 
 Запуск Windows-игр на Linux без sudo. Плюс установка Minecraft
-(Legacy / Prism / Fabulously Optimized / OptiFine).
+(Legacy / Prism / сборки на оптимизацию / OptiFine).
 
 ## Установка
 
@@ -22,27 +22,17 @@ bash install.sh
 - 🎮 Запуск `.exe` / `.msi` / `.lnk` через Wine AppImage
 - 🚀 DXVK (d3d9 / d3d10 / d3d11) + автоматическая установка в префикс
 - 🧩 Winetricks: автофиксы отсутствующих DLL (vcrun*, d3dx*, xact, ...)
-- ⛏ Minecraft: Prism, Legacy Launcher, Fabulously Optimized, Optimized fps
-  (`fo`: **приоритетный** модпак для Luxium — починенный Fabulously Optimized
-  **v5.2.8-fixed** (ванильный v5.2.8 — последний релиз FO для MC 1.20.1;
-  ветки 13/14/15 — только 1.21+; в починке обновлены Fabric loader и все моды,
-  удалены Controlify и Iris Shaders — шейдеры рендерит сам Luxium). Источник —
-  GitHub-релиз этого репозитория (тег `fo-5.2.8-fixed`, ассеты `.mrpack` +
-  `Luxium*.jar`), скачивание через gh-прокси; локальные файлы в корне репо или
-  `~/wine-portable/` — только офлайн-кэш/переопределение, в git они НЕ
-  коммитятся. После сборки в `mods/` подкладывается Luxium (с 2.8.4-pre-alpha
-  это dual-loader JAR Forge+Fabric), обязательная зависимость Sodium 0.5.13
-  проверяется/доустанавливается с Modrinth. ВАЖНО: Embeddium в Fabric-пути не
-  ставится — он форк Sodium и конфликтовал бы с ним. Тег/источник переопреде-
-  ляются через `WI_FO_VERSION`, `WI_FO_MRPACK_URL`, `WI_FO_OWNER`/`WI_FO_REPO`,
-  зеркала — `WI_FO_MRPACK_MIRRORS`;
-  `ofps`: запасной вариант — Forge 1.20.1 без Oculus (Modrinth), Luxium — из
-  GitHub-релиза/локального кэша/файла рядом с wine.py; обязательная зависимость
-  Embeddium качается с Modrinth, при блокировке cdn.modrinth.com — с нашего
-  GitHub-релиза через gh-прокси (валидация по SHA-1) либо из локального
-  `*embeddium*.jar` (корень репо/кэш); рабочих публичных зеркал
-  cdn.modrinth.com не существует),
-  OptiFine, Fabric
+- ⛏ Minecraft: Prism, Legacy Launcher, сборки на оптимизацию, OptiFine, Fabric
+  (`optpacks` / «сборки»: скрипт САМ определяет скачанную в лаунчере версию
+  Fabric и ставит релиз сборки под неё — Fabulously Optimized (GitHub-first,
+  Modrinth-фолбек; старые релизы без «for MC» — через точечный тег),
+  Simply Optimized & Up to Date, Adrenaline. .mrpack распаковывается как zip:
+  моды в `mods/`, overrides в игру, Fabric-профиль доводится до конца —
+  сборка работает сразу при запуске скачанной версии. Чужие моды переносятся
+  в `mods_backup_<дата>` (не удаляются). Скачивание через gh-прокси; локальный
+  `.mrpack` рядом с wine.py или в `~/wine-portable/` — офлайн-переопределение,
+  в git НЕ коммитится. `fo` — быстрый путь к Fabulously Optimized без выбора
+  сборки)
 - ☕ Портативная JDK 17 (Temurin) для OptiFine installer
 - 🎯 GameMode, MangoHud, gamescope (опционально, через `config.py`)
 - 📜 История запусков, логи на каждую игру, `debugreport`
@@ -87,9 +77,10 @@ Vulkan `llvmpipe` (рендер на CPU) сводят прирост к нул�
 требует root: например `sudo ubuntu-drivers autoinstall` (Ubuntu) или пакет
 `nvidia-driver` своего дистрибутива. Без этого `fps` честно напишет, что мешает.
 
-**Minecraft — отдельный путь:** ускоряется через `prism` + `fo`
-(Fabulously Optimized: Sodium и другие моды оптимизации), Wine для него не
-нужен. Команда `fps` оптимизирует именно Wine-игры.
+**Minecraft — отдельный путь:** ускоряется через `prism` + `optpacks`
+(сборки на оптимизацию: Fabulously Optimized, Simply Optimized & Up to Date,
+Adrenaline — Sodium и другие моды), Wine для него не нужен. Команда `fps`
+оптимизирует именно Wine-игры.
 
 ## Торрент-клиент
 
