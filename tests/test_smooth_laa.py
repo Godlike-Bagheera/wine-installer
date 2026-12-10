@@ -49,17 +49,22 @@ def build_pe(machine, dlls):
     struct.pack_into("<I", buf, 0x3C, e_lfanew)
     buf[e_lfanew:e_lfanew + 4] = b"PE\x00\x00"
     off = e_lfanew + 4
-    buf[off:off + 20] = coff; off += 20
-    buf[off:off + size_opt] = opt; off += size_opt
+    buf[off:off + 20] = coff
+    off += 20
+    buf[off:off + size_opt] = opt
+    off += size_opt
     buf[off:off + 40] = sh
     buf[sec_raw:sec_raw + len(sec)] = sec
     return bytes(buf)
 
 
 tmp = Path(tempfile.mkdtemp(prefix="laa_"))
-exe32 = tmp / "old32.exe"; exe32.write_bytes(build_pe(0x14C, ["d3d9.dll"]))
-exe64 = tmp / "new64.exe"; exe64.write_bytes(build_pe(0x8664, ["d3d11.dll"]))
-notpe = tmp / "bad.exe"; notpe.write_bytes(b"not a pe" * 20)
+exe32 = tmp / "old32.exe"
+exe32.write_bytes(build_pe(0x14C, ["d3d9.dll"]))
+exe64 = tmp / "new64.exe"
+exe64.write_bytes(build_pe(0x8664, ["d3d11.dll"]))
+notpe = tmp / "bad.exe"
+notpe.write_bytes(b"not a pe" * 20)
 
 smooth.get_wine_env = lambda use_dxvk=True, exe_path=None: {"WINEPREFIX": str(tmp)}
 smooth.detect_gpus = lambda: [("nvidia", "GTX 1660")]

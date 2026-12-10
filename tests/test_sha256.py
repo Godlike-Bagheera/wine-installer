@@ -30,7 +30,8 @@ good = hashlib.sha256(content).hexdigest()
 bad = "0" * 64
 
 print("== 1. _sha256_match ==")
-f = tmp / "f.bin"; f.write_bytes(content)
+f = tmp / "f.bin"
+f.write_bytes(content)
 check("совпадает -> True", dl._sha256_match(f, good))
 check("регистронезависимо", dl._sha256_match(f, good.upper()))
 check("не совпадает -> False", not dl._sha256_match(f, bad))
@@ -66,11 +67,13 @@ check("неверный хэш -> False", ok2 is False)
 check("битый файл удалён", not dest2.exists())
 
 print("== 4. ранний выход: кэш с верным/неверным хэш ==")
-dest3 = tmp / "cached.bin"; dest3.write_bytes(content)
+dest3 = tmp / "cached.bin"
+dest3.write_bytes(content)
 with mock.patch.object(dl, "try_download_manual", side_effect=_manual) as mm:
     ok3 = dl.download_file(mirrors, dest3, "c", min_size_mb=0, silent=True, sha256=good)
 check("кэш верный -> True без закачки", ok3 is True and mm.call_count == 0)
-dest4 = tmp / "cachedbad.bin"; dest4.write_bytes(content)
+dest4 = tmp / "cachedbad.bin"
+dest4.write_bytes(content)
 with mock.patch.object(dl, "get_aria2c_path", return_value=None), \
      mock.patch.object(dl, "sort_mirrors_by_cache", side_effect=lambda m: m), \
      mock.patch.object(dl, "github_api_asset_mirrors", return_value=[]), \

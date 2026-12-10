@@ -51,8 +51,10 @@ def build_pe(machine, dlls):
     struct.pack_into("<I", buf, 0x3C, e_lfanew)
     buf[e_lfanew:e_lfanew + 4] = b"PE\x00\x00"
     off = e_lfanew + 4
-    buf[off:off + 20] = coff; off += 20
-    buf[off:off + size_opt] = opt; off += size_opt
+    buf[off:off + 20] = coff
+    off += 20
+    buf[off:off + size_opt] = opt
+    off += size_opt
     buf[off:off + 40] = sh
     buf[sec_raw:sec_raw + sec_size] = sec
     return bytes(buf)

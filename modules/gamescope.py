@@ -7,8 +7,8 @@ AppImage — работает на любом дистрибутиве, вклю
 """
 import os
 import shutil
-from modules import debug, state
-from modules.colors import warn, hint
+from modules import debug
+from modules.colors import warn
 from modules.config import (GAMESCOPE_APPIMAGE, GAMESCOPE_OWNER, GAMESCOPE_REPO,
                             make_github_mirrors)
 

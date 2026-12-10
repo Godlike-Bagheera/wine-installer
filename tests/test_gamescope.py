@@ -25,7 +25,8 @@ def check(name, cond):
 
 
 tmp = Path(tempfile.mkdtemp(prefix="gs_"))
-exe = tmp / "game.exe"; exe.write_bytes(b"MZ fake")
+exe = tmp / "game.exe"
+exe.write_bytes(b"MZ fake")
 
 print("== 1. build_wrapper FSR ==")
 w = gs.build_wrapper(["wine", "game.exe"], fsr=True, sharpness=5)
@@ -63,7 +64,8 @@ state.USE_GAMESCOPE = False
 print("== 4. find_gamescope portable ==")
 fake = gs.GAMESCOPE_APPIMAGE
 fake.parent.mkdir(parents=True, exist_ok=True)
-fake.write_bytes(b"#!/bin/sh\n"); fake.chmod(0o755)
+fake.write_bytes(b"#!/bin/sh\n")
+fake.chmod(0o755)
 with mock.patch.object(gs.shutil, "which", return_value=None):
     check("portable AppImage найден", gs.find_gamescope() == str(fake))
 with mock.patch.object(gs.shutil, "which", return_value="/usr/bin/gamescope"):

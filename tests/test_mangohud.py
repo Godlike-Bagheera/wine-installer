@@ -13,7 +13,7 @@ os.environ["WI_FAKE_HOME"] = "1"
 
 from modules import mangohud as mh   # noqa: E402
 from modules import state            # noqa: E402
-from modules.settings import load_settings, apply_settings  # noqa: E402
+from modules.settings import load_settings  # noqa: E402
 
 fails = []
 

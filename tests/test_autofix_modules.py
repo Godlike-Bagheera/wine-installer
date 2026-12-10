@@ -134,7 +134,7 @@ else:
     print("  OK  (gcc отсутствует — пропуск positive-проверки)")
 
 print("== 5. DXVK: активация в реестре + честная проверка ==")
-reg_out = ("HKEY_CURRENT_USER\Software\Wine\DllOverrides\n"
+reg_out = ("HKEY_CURRENT_USER\\Software\\Wine\\DllOverrides\n"
            "    d3d11    REG_SZ    native\n"
            "    dxgi    REG_SZ    native\n")
 fake_wine = tmp / "wine.AppImage"

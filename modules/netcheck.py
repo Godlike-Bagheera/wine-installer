@@ -9,7 +9,7 @@ import time
 import urllib.request
 
 from modules import debug
-from modules.colors import ok, err, info, warn, hint, CYAN, RESET
+from modules.colors import ok, err, info, hint, CYAN, RESET
 from modules.config import (
     SELFUPDATE_OWNER, SELFUPDATE_REPO, SELFUPDATE_BRANCH, gh_proxies,
 )

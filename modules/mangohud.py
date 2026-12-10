@@ -7,8 +7,8 @@ position, gpu/cpu stats). Portable-детект ищет бинарь/библи
 """
 import shutil
 from pathlib import Path
-from modules import debug, state
-from modules.colors import ok, info, warn, hint
+from modules import debug
+from modules.colors import ok, info, hint
 from modules.config import HOME, WINE_DIR
 
 MANGOHUD_CONF_DIR = HOME / ".config" / "MangoHud"

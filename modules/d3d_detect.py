@@ -10,7 +10,6 @@ IMAGE_IMPORT_DESCRIPTOR -> имена DLL). Возвращаем множест�
 привязки к конкретной игре.
 """
 import struct
-from pathlib import Path
 
 _D3D_PREFIXES = ("d3d9", "d3d10", "d3d11", "d3d12", "dxgi")
 _MAX_IMPORTS = 4096

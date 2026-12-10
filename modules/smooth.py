@@ -511,7 +511,7 @@ def cmd_game_doctor(arg=""):
                                     r"HKCU\Software\Wine\DllOverrides"],
                                    env=_wine_reg_env(st["prefix"]),
                                    capture_output=True, text=True, timeout=60)
-                lines.append(f"$ wine reg query HKCU\Software\Wine\DllOverrides "
+                lines.append(r"$ wine reg query HKCU\Software\Wine\DllOverrides "
                              f"(rc={r.returncode})")
                 lines += ((r.stdout or "") + (r.stderr or "")).splitlines()
             else:
