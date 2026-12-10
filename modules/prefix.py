@@ -43,6 +43,11 @@ def get_wine_env(use_dxvk=True, exe_path=None):
         env["DXVK_HUD"] = "fps,frametimes,gpuload,devinfo"
     if state.USE_MANGOHUD:
         env["MANGOHUD"] = "1"
+        try:
+            from modules import mangohud
+            mangohud.ensure_config()
+        except Exception as e:
+            debug.dbg_exc(e, "prefix/mangohud-conf")
     return env
 
 

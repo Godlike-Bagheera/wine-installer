@@ -266,6 +266,7 @@ EXPECTED_COMMANDS = [
     "selfupdate", "cleanup", "mc-server", "netcheck",
     "smooth", "game-doctor", "fps",
     "torrent",
+    "hud",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------

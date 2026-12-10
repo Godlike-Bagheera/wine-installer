@@ -269,6 +269,11 @@ def _cmd_torrent(a=""):
     torrent_mod.cmd_torrent(a)
 
 
+def _cmd_hud(a=""):
+    from modules.mangohud import cmd_hud
+    cmd_hud(a)
+
+
 # Команды с аргументом: ключ в начале строки, хвост — аргумент handler'у.
 # Обёртки (_cmd_*) нужны, чтобы monkeypatch в тестах (ui.cmd_stopgame = ...)
 # продолжал работать: ссылка берётся в момент вызова, а не в момент импорта.
@@ -284,6 +289,7 @@ ARGS_COMMANDS = {
     "download": _cmd_download, "скачать": _cmd_download,
     "smooth": cmd_smooth, "плавно": cmd_smooth,
     "torrent": _cmd_torrent, "торрент": _cmd_torrent,
+    "hud": _cmd_hud, "mangohud": _cmd_hud,
 }
 
 # Выход из REPL
