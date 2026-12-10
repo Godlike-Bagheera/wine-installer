@@ -290,11 +290,17 @@ ARGS_COMMANDS = {
     "smooth": cmd_smooth, "плавно": cmd_smooth,
     "torrent": _cmd_torrent, "торрент": _cmd_torrent,
     "hud": _cmd_hud, "mangohud": _cmd_hud,
+    "maxfps": _cmd_maxfps, "turbo": _cmd_maxfps, "макс": _cmd_maxfps, "максимум": _cmd_maxfps,
 }
 
 # Выход из REPL
 EXIT_COMMANDS = ("exit", "quit", "q", "выход")
 
+
+
+def _cmd_maxfps(a=""):
+    from modules.commands_extra import cmd_maxfps
+    cmd_maxfps(a)
 
 def resolve_command(low):
     """(handler, arg) по нормализованной строке ввода или (None, None)."""

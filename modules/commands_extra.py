@@ -160,6 +160,33 @@ def cmd_settings(args=""):
     warn("settings <ключ> on|off — см. `settings` (список ключей)")
 
 
+def cmd_maxfps(arg=""):
+    """maxfps — одна кнопка максимума FPS; maxfps off — обратно на ровные 60."""
+    import shutil
+    from modules.settings import load_settings, save_settings, apply_settings
+    s = load_settings()
+    off = (arg or "").strip().lower() in ("off", "выкл", "0", "balanced")
+    s["use_gamescope"] = True
+    s["use_gamescope_fsr"] = True
+    s["use_gamemode"] = shutil.which("gamemoderun") is not None
+    if off:
+        s["use_dxvk_gplasync"] = False
+        s["use_mangohud"] = True
+    else:
+        s["use_dxvk_gplasync"] = True
+        s["use_mangohud"] = False
+    save_settings(s)
+    apply_settings()
+    if off:
+        ok("Профиль «ровные 60»: gamescope+FSR+gamemode, MangoHud fps_limit=60")
+        hint("Максимум FPS: maxfps")
+    else:
+        ok("МАКСИМУМ FPS: gamescope+FSR(720p->1080p)+gamemode+gplasync, лимит 60 снят")
+        warn("gplasync может давать артефакты шейдеров; оверлей MangoHud выключен")
+        hint("Обратно на ровные 60: maxfps off")
+    return True
+
+
 def cmd_bin():
     print(f"{BOLD}{BIN_DIR}:{RESET}")
     if not BIN_DIR.exists():

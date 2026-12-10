@@ -272,6 +272,7 @@ EXPECTED_COMMANDS = [
     "smooth", "game-doctor", "fps",
     "torrent",
     "hud",
+    "maxfps",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------

@@ -64,3 +64,4 @@ jobs:
           python tests/test_autofix_dll.py
           python tests/test_mirror_cache.py
           python tests/test_commands_new.py
+          python tests/test_maxfps.py
