@@ -56,6 +56,7 @@ _BINARY_MAGICS = {
     b"PK\x03\x04": (".jar", ".zip", ".mrpack"),   # zip-контейнеры
     b"\x7fELF":    (),                              # бинарники (aria2c и т.п.)
     b"\x1f\x8b":   (".gz", ".tgz"),                 # gzip / tar.gz
+    b"\x28\xb5\x2f\xfd": (".zst",),                # zstandard / tar.zst
 }
 
 

@@ -251,7 +251,7 @@ DEFAULT_SETTINGS = {
 # ---------- КОМАНДЫ ----------
 EXPECTED_COMMANDS = [
     "help", "exit", "minecraft", "download", "fonts", "steamfix",
-    "gamemode", "history", "log", "quiet", "reset", "dxvk",
+    "gamemode", "history", "log", "quiet", "reset", "dxvk", "vkd3d",
     "desktop", "vulkan", "settings", "bin", "verify", "update",
     "debug", "debugreport", "install-java",
     "fo", "optpacks", "optifine", "prism", "legacy",
@@ -569,6 +569,31 @@ def make_dxvk_mirrors(version):
     fname = f"dxvk-{version.lstrip('v')}.tar.gz"
     base = f"https://github.com/doitsujin/dxvk/releases/download/{version}/{fname}"
     return _gh_mirror_list(base)
+
+
+# ---------- VKD3D-PROTON (D3D12 -> Vulkan) ----------
+# DXVK закрывает D3D9/10/11; новые игры на D3D12 требуют VKD3D-Proton.
+# Подтверждено api.github.com/repos/HansKristian-Work/vkd3d-proton/releases/
+# latest: tag v3.2, ассет vkd3d-proton-3.2.tar.zst (x64/x86 c d3d12.dll и
+# d3d12core.dll). Старые релизы шли как .tar.gz — поддерживаем обе формы.
+VKD3D_VERSION = "v3.2"
+VKD3D_DIR = WINE_DIR / "vkd3d"
+
+
+def make_vkd3d_mirrors(version):
+    """Зеркала релизного ассета VKD3D-Proton (цепочка как у DXVK).
+
+    Новые релизы в .tar.zst, старые в .tar.gz — генерируем обе формы:
+    несуществующую download_file отбракует (404/HTML) и пойдёт дальше.
+    Универсально для любой версии, без привязки к формату упаковки.
+    """
+    v = version.lstrip("v")
+    base = ("https://github.com/HansKristian-Work/vkd3d-proton/"
+            f"releases/download/{version}/")
+    out = []
+    for fname in (f"vkd3d-proton-{v}.tar.zst", f"vkd3d-proton-{v}.tar.gz"):
+        out += _gh_mirror_list(base + fname)
+    return out
 
 
 # ---------- КАТАЛОГ БЕСПЛАТНЫХ ИГР ----------

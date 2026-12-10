@@ -9,6 +9,7 @@ from modules.colors import ok, info, warn, CYAN, RESET
 from modules.config import (
     WINE_DIR, WINE_BIN, RUNEXE, DXVK_DIR, DXVK_VERSIONS, DXVK_OVERRIDES,
     WINE_MIRRORS, WINE_PREFIX, make_dxvk_mirrors, DXVK_LEGACY_VERSION,
+    VKD3D_DIR, VKD3D_VERSION, make_vkd3d_mirrors,
 )
 from modules import net
 from modules.download import download_file
@@ -300,3 +301,189 @@ def cmd_update():
         install_dxvk_to_wine()
         ok("DXVK обновлён")
     create_runexe()
+
+
+# ─────────────────────────────────────────────────────────────────────
+#  VKD3D-Proton (D3D12 → Vulkan): установка + активация в реестре
+#  DXVK закрывает D3D9/10/11; D3D12-игры требуют VKD3D-Proton.
+# ─────────────────────────────────────────────────────────────────────
+
+def download_vkd3d(silent=False):
+    """Качает VKD3D-Proton (.tar.zst новых релизов / .tar.gz старых)."""
+    if VKD3D_DIR.exists() and ((VKD3D_DIR / "x64").exists()
+                               or (VKD3D_DIR / "x86").exists()):
+        return True
+    if not silent:
+        info("Скачиваю VKD3D-Proton (D3D12→Vulkan)...\n")
+    archive = WINE_DIR / "vkd3d.archive"
+    mirrors = make_vkd3d_mirrors(VKD3D_VERSION)
+    if not download_file(mirrors, archive, f"VKD3D-Proton {VKD3D_VERSION}",
+                         min_size_mb=2, silent=silent):
+        return False
+    try:
+        net.extract_archive_auto(archive, WINE_DIR)
+        want = f"vkd3d-proton-{VKD3D_VERSION.lstrip('v')}"
+        dirs = [d for d in WINE_DIR.iterdir()
+                if d.is_dir() and d.name.startswith("vkd3d-proton-")]
+        dirs.sort(key=lambda d: (d.name != want, d.name))
+        for d in dirs:
+            if VKD3D_DIR.exists():
+                shutil.rmtree(VKD3D_DIR)
+            d.rename(VKD3D_DIR)
+            break
+        try:
+            archive.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return (VKD3D_DIR / "x64").exists() or (VKD3D_DIR / "x86").exists()
+    except Exception as e:
+        debug.dbg_exc(e, "download_vkd3d/extract")
+        try:
+            archive.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def vkd3d_registry_active(prefix, wine_bin=None):
+    """Факт: в реестре префикса d3d12/d3d12core = native (reg query)."""
+    wb = Path(wine_bin) if wine_bin else WINE_BIN
+    try:
+        if not (wb.exists() and os.access(wb, os.X_OK)):
+            return False
+        r = subprocess.run([str(wb), "reg", "query",
+                            r"HKCU\Software\Wine\DllOverrides"],
+                           env=_wine_reg_env(prefix), capture_output=True,
+                           text=True, timeout=60)
+    except Exception as e:
+        debug.dbg_exc(e, "wine/vkd3d_registry_active")
+        return False
+    if r.returncode != 0:
+        return False
+    text = ((r.stdout or "") + (r.stderr or "")).replace('"', '')
+    return all(re.search(rf"^\s*{dll}\s+REG_SZ\s+(native|n)\b",
+                         text, re.M | re.I) for dll in ("d3d12", "d3d12core"))
+
+
+def _vkd3d_registry_activate(prefix, wine_bin=None):
+    """DllOverrides=native для d3d12/d3d12core. Без wine — True (придёт
+    через WINEDLLOVERRIDES при запуске). С wine — проверка reg query."""
+    wb = Path(wine_bin) if wine_bin else WINE_BIN
+    if not (wb.exists() and os.access(wb, os.X_OK)):
+        return True
+    env = _wine_reg_env(prefix)
+    for dll in ("d3d12", "d3d12core"):
+        try:
+            r = subprocess.run([str(wb), "reg", "add",
+                                r"HKCU\Software\Wine\DllOverrides",
+                                "/v", dll, "/t", "REG_SZ", "/d", "native", "/f"],
+                               env=env, capture_output=True, text=True, timeout=90)
+            if r.returncode != 0:
+                debug.dbg(f"reg add {dll}: rc={r.returncode} "
+                          f"{(r.stderr or r.stdout or '')[:200]}", level="WARN")
+        except Exception as e:
+            debug.dbg_exc(e, f"wine/vkd3d-reg-add-{dll}")
+    return vkd3d_registry_active(prefix, wb)
+
+
+def _vkd3d_ensure_registry(prefix):
+    """Идемпотентно: реестр активен -> True; иначе дописываем."""
+    wb = WINE_BIN
+    if not (wb.exists() and os.access(wb, os.X_OK)):
+        return True
+    if vkd3d_registry_active(prefix, wb):
+        return True
+    return _vkd3d_registry_activate(prefix, wb)
+
+
+def install_vkd3d_to_wine(exe_path=None):
+    """Ставит d3d12.dll/d3d12core.dll в префикс + реестр native.
+
+    exe_path=None → дефолтный префикс; exe_path=<Path> → per-game бутылка.
+    """
+    from modules.prefix import get_prefix_path
+    prefix = get_prefix_path(exe_path)
+    system32 = prefix / "drive_c" / "windows" / "system32"
+    syswow64 = prefix / "drive_c" / "windows" / "syswow64"
+    if not system32.exists() or not VKD3D_DIR.exists():
+        return False
+    marker = prefix / ".vkd3d_installed"
+    want_marker = str(VKD3D_DIR)
+    if marker.exists():
+        try:
+            if marker.read_text(encoding="utf-8").strip() == want_marker:
+                if _vkd3d_ensure_registry(prefix):
+                    return True
+        except Exception as e:
+            debug.dbg_exc(e, "wine/vkd3d-marker")
+    try:
+        is_64bit = syswow64.exists()
+        x64 = VKD3D_DIR / "x64"
+        x86 = VKD3D_DIR / "x86"
+        dll_names = ("d3d12.dll", "d3d12core.dll")
+        if is_64bit:
+            if x64.exists():
+                for dll in dll_names:
+                    src = x64 / dll
+                    if src.exists():
+                        shutil.copy2(src, system32 / dll)
+            if x86.exists():
+                for dll in dll_names:
+                    src = x86 / dll
+                    if src.exists():
+                        shutil.copy2(src, syswow64 / dll)
+        else:
+            if x86.exists():
+                for dll in dll_names:
+                    src = x86 / dll
+                    if src.exists():
+                        shutil.copy2(src, system32 / dll)
+    except Exception as e:
+        debug.dbg_exc(e, "install_vkd3d_to_wine")
+        return False
+    if not _vkd3d_ensure_registry(prefix):
+        debug.dbg("install_vkd3d_to_wine: DLL на месте, но DllOverrides не "
+                  "подтверждены reg query", level="WARN")
+        return False
+    try:
+        marker.write_text(want_marker, encoding="utf-8")
+    except Exception as e:
+        debug.dbg_exc(e, "wine/vkd3d-marker-write")
+    return True
+
+
+def vkd3d_active(prefix, wine_bin=None):
+    """VKD3D реально активен: DLL на месте И (с wine) реестр native."""
+    s32 = Path(prefix) / "drive_c" / "windows" / "system32"
+    files_ok = (s32 / "d3d12.dll").exists() and (s32 / "d3d12core.dll").exists()
+    if not files_ok:
+        return False
+    wb = Path(wine_bin) if wine_bin else WINE_BIN
+    try:
+        if wb.exists() and os.access(wb, os.X_OK):
+            return vkd3d_registry_active(prefix, wb)
+    except Exception as e:
+        debug.dbg_exc(e, "wine/vkd3d_active")
+    return files_ok
+
+
+def cmd_vkd3d(arg=""):
+    """vkd3d — установить/переустановить VKD3D-Proton (D3D12) в префикс."""
+    from modules.colors import MAGENTA
+    from modules.prefix import ensure_prefix
+    if VKD3D_DIR.exists():
+        try:
+            answer = input(f"{MAGENTA}Переустановить VKD3D-Proton? [y/N]: {RESET}").strip().lower()
+        except (KeyboardInterrupt, EOFError):
+            return
+        if answer not in ("y", "yes", "д", "да"):
+            return
+        shutil.rmtree(VKD3D_DIR, ignore_errors=True)
+    if download_vkd3d():
+        if ensure_prefix():
+            if install_vkd3d_to_wine():
+                ok("VKD3D-Proton установлен — D3D12-игры пойдут через Vulkan")
+            else:
+                warn("VKD3D скачан, но реестр не подтверждён — проверь wine")
+    else:
+        warn("VKD3D-Proton не скачался (сеть) — повтори позже")

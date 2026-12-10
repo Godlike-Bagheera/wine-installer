@@ -190,6 +190,7 @@ COMMAND_REGISTRY = {
     "состояниеигр": lambda a="": cmd_game_status(),
     "статусигр": lambda a="": cmd_game_status(),
     "dxvk": lambda a="": _cmd_dxvk(),
+    "vkd3d": lambda a="": _cmd_vkd3d(), "d3d12": lambda a="": _cmd_vkd3d(),
     "quiet": lambda a="": _cmd_quiet(), "тихо": lambda a="": _cmd_quiet(),
 }
 
@@ -197,6 +198,11 @@ COMMAND_REGISTRY = {
 def _cmd_dxvk():
     from modules.wine import cmd_dxvk
     cmd_dxvk()
+
+
+def _cmd_vkd3d():
+    from modules.wine import cmd_vkd3d
+    cmd_vkd3d()
 
 
 def _cmd_quiet():
