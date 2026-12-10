@@ -1,5 +1,9 @@
 """Wine AppImage, DXVK, runexe."""
+import os
+import re
 import shutil
+import subprocess
+from pathlib import Path
 from modules import debug
 from modules.colors import ok, info, warn, CYAN, RESET
 from modules.config import (
@@ -115,6 +119,73 @@ def reset_dxvk_markers():
             pass
 
 
+# ─────────────────────────────────────────────────────────────────────
+#  Активация DXVK в реестре ЛЮБОГО префикса + честная проверка
+#  (одних файлов DLL недостаточно: без DllOverrides игра грузит builtin)
+# ─────────────────────────────────────────────────────────────────────
+
+def _wine_reg_env(prefix):
+    env = os.environ.copy()
+    env["WINEPREFIX"] = str(prefix)
+    env["WINEDEBUG"] = "-all"
+    env.pop("WINEDLLOVERRIDES", None)
+    return env
+
+
+def dxvk_registry_active(prefix, wine_bin=None):
+    """Факт: в реестре префикса d3d11/dxgi = native (reg query, не файлы)."""
+    wb = Path(wine_bin) if wine_bin else WINE_BIN
+    try:
+        if not (wb.exists() and os.access(wb, os.X_OK)):
+            return False
+        r = subprocess.run([str(wb), "reg", "query",
+                            r"HKCU\Software\Wine\DllOverrides"],
+                           env=_wine_reg_env(prefix), capture_output=True,
+                           text=True, timeout=60)
+    except Exception as e:
+        debug.dbg_exc(e, "wine/dxvk_registry_active")
+        return False
+    if r.returncode != 0:
+        return False
+    text = ((r.stdout or "") + (r.stderr or "")).replace('"', '')
+    return all(re.search(rf"^\s*{dll}\s+REG_SZ\s+(native|n)\b",
+                         text, re.M | re.I) for dll in ("d3d11", "dxgi"))
+
+
+def _dxvk_registry_activate(prefix, wine_bin=None):
+    """Прописывает DllOverrides=native для d3d11/dxgi/d3d10core/d3d9.
+
+    Без wine-бинаря (ещё не скачан) — True: оверрайды придут через
+    WINEDLLOVERRIDES при запуске. С wine — проверяет результат reg query.
+    """
+    wb = Path(wine_bin) if wine_bin else WINE_BIN
+    if not (wb.exists() and os.access(wb, os.X_OK)):
+        return True
+    env = _wine_reg_env(prefix)
+    for dll in ("d3d11", "dxgi", "d3d10core", "d3d9"):
+        try:
+            r = subprocess.run([str(wb), "reg", "add",
+                                r"HKCU\Software\Wine\DllOverrides",
+                                "/v", dll, "/t", "REG_SZ", "/d", "native", "/f"],
+                               env=env, capture_output=True, text=True, timeout=90)
+            if r.returncode != 0:
+                debug.dbg(f"reg add {dll}: rc={r.returncode} "
+                          f"{(r.stderr or r.stdout or '')[:200]}", level="WARN")
+        except Exception as e:
+            debug.dbg_exc(e, f"wine/reg-add-{dll}")
+    return dxvk_registry_active(prefix, wb)
+
+
+def _dxvk_ensure_registry(prefix):
+    """Идемпотентно: реестр уже активен -> True; иначе дописываем."""
+    wb = WINE_BIN
+    if not (wb.exists() and os.access(wb, os.X_OK)):
+        return True
+    if dxvk_registry_active(prefix, wb):
+        return True
+    return _dxvk_registry_activate(prefix, wb)
+
+
 def install_dxvk_to_wine(exe_path=None):
     """Ставит DXVK DLL в префикс.
 
@@ -132,7 +203,10 @@ def install_dxvk_to_wine(exe_path=None):
     if marker.exists():
         try:
             if marker.read_text(encoding="utf-8").strip() == want_marker:
-                return True
+                # Маркер есть, но реестр мог быть сброшен (reset/новая бутылка):
+                # честная проверка + идемпотентная доактивация.
+                if _dxvk_ensure_registry(prefix):
+                    return True
         except Exception as e:
             debug.dbg_exc(e, "wine")
     try:
@@ -150,14 +224,19 @@ def install_dxvk_to_wine(exe_path=None):
             if x32.exists():
                 for dll in x32.glob("*.dll"):
                     shutil.copy2(dll, system32 / dll.name)
-        try:
-            marker.write_text(want_marker, encoding="utf-8")
-        except Exception as e:
-            debug.dbg_exc(e, "wine")
-        return True
     except Exception as e:
         debug.dbg_exc(e, "install_dxvk_to_wine")
         return False
+    # Файлы скопированы — активируем в реестре и ПРОВЕРЯЕМ (честный отчёт).
+    if not _dxvk_ensure_registry(prefix):
+        debug.dbg("install_dxvk_to_wine: DLL на месте, но DllOverrides не "
+                  "подтверждены reg query", level="WARN")
+        return False
+    try:
+        marker.write_text(want_marker, encoding="utf-8")
+    except Exception as e:
+        debug.dbg_exc(e, "wine")
+    return True
 
 
 def cmd_dxvk(arg=""):

@@ -171,16 +171,29 @@ def cmd_reset():
 
 
 def cmd_vulkan():
-    try:
-        r = subprocess.run(["vulkaninfo", "--summary"], capture_output=True, text=True, timeout=10)
-        if r.returncode == 0:
-            ok("Vulkan работает")
-        else:
-            warn("Vulkan не работает")
-    except FileNotFoundError:
-        warn("vulkaninfo не установлен")
-    except Exception:
-        warn("Vulkan не работает")
+    """Vulkan без root: загрузчик/ICD в home + честный ctypes-probe.
+
+    Не зависит от vulkaninfo (его может не быть) и не парсит его вывод
+    (ломается от локали/формата). Факт: загрузчик + VkInstance + GPU.
+    """
+    from modules import vulkan_probe
+    env, facts = vulkan_probe.vulkan_env_prepare()
+    res = vulkan_probe.vulkan_probe(env)
+    for line in vulkan_probe.format_probe(res):
+        print(f"  {line}")
+    if facts.get("kernel_driver"):
+        info(f"Kernel-модуль GPU: {facts['kernel_driver']}")
+    if facts.get("icd"):
+        info(f"ICD: {facts['icd']}")
+    for note in facts.get("notes", []):
+        warn(note)
+    if facts.get("admin_cmd"):
+        hint(f"Kernel-модуль GPU ставится только админом: {facts['admin_cmd']}")
+        hint("Загрузчик/ICD/DXVK настраиваются без root")
+    if res.get("ok"):
+        ok("Vulkan работает — DXVK возможен")
+    else:
+        warn("Vulkan НЕ подтверждён — DXVK не активируется (причина выше)")
 
 
 def cmd_verify():
@@ -281,14 +294,22 @@ def cmd_selfupdate():
     """Самообновление лаунчера: свежий код с GitHub через gh-зеркала,
     валидация compileall, бэкап и замена modules/*.py + wine.py."""
     import tempfile
-    from modules.config import make_github_mirrors
+    from modules.config import (
+        make_repo_archive_mirrors, SELFUPDATE_OWNER, SELFUPDATE_REPO,
+        SELFUPDATE_BRANCH,
+    )
     from modules.download import download_file
     from modules import net
     info("Самообновление лаунчера...")
-    url = "https://github.com/Godlike-Bagheera/wine-installer/archive/refs/heads/main.tar.gz"
+    # Архив репозитория (~200 КБ): codeload -> github/archive -> gh-прокси.
+    # min_size_mb=0 (порог 1 КБ): реальный tar.gz меньше 1 МБ, старый порог
+    # отбраковывал даже успешно скачанный архив. Целостность проверяет
+    # _apply_update (структура + py_compile), а не размер.
+    mirrors = make_repo_archive_mirrors(
+        f"{SELFUPDATE_OWNER}/{SELFUPDATE_REPO}", f"refs/heads/{SELFUPDATE_BRANCH}")
     tmp = Path(tempfile.mkdtemp(prefix="wi_selfupdate_"))
     arc = tmp / "update.tar.gz"
-    if not download_file(make_github_mirrors(url), arc, "Обновление лаунчера", min_size_mb=1):
+    if not download_file(mirrors, arc, "Обновление лаунчера", min_size_mb=0):
         err("Не удалось скачать обновление")
         shutil.rmtree(tmp, ignore_errors=True)
         return False

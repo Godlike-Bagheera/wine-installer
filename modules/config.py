@@ -78,6 +78,39 @@ def gh_proxies():
     return out or list(_GH_PROXIES)
 
 
+def make_repo_archive_mirrors(owner_repo, ref="main", fmt="tar.gz"):
+    """Зеркала архива РЕПОЗИТОРИЯ (selfupdate и любые repo-файлы).
+
+    Цепочка для сетей РФ: codeload.github.com (обычно жив) -> github.com
+    /archive (прямой) -> gh-прокси поверх обоих. Раньше selfupdate звал
+    make_github_mirrors() для /archive/... — тот умеет только /releases/
+    и возвращал []: «Не удалось скачать Обновление лаунчера» на любой ОС.
+    """
+    gh = f"https://github.com/{owner_repo}/archive/{ref}.{fmt}"
+    cl = f"https://codeload.github.com/{owner_repo}/{fmt}/{ref}"
+    out = [("codeload.github.com", cl), ("GitHub (архив)", gh)]
+    out += [(name, prefix + cl) for name, prefix in gh_proxies()]
+    out += [(name + " (archive)", prefix + gh) for name, prefix in gh_proxies()]
+    return out
+
+
+def make_raw_file_mirrors(owner, repo, branch, path):
+    """Единая цепочка для ОДНОГО файла репозитория (winetricks и др.).
+
+    gh-прокси поверх raw (проверены живыми в РФ) -> github.com/raw
+    (редирект на raw, но сам github.com обычно жив) -> jsdelivr -> raw
+    напрямую. HTML-заглушки провайдера отбраковывает download_file.
+    """
+    raw = f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{path}"
+    ghraw = f"https://github.com/{owner}/{repo}/raw/{branch}/{path}"
+    jsd = f"https://cdn.jsdelivr.net/gh/{owner}/{repo}@{branch}/{path}"
+    out = [(name, prefix + raw) for name, prefix in gh_proxies()]
+    out += [("github.com (raw-редирект)", ghraw), ("jsdelivr", jsd),
+            ("raw.githubusercontent.com", raw)]
+    return out
+
+
+
 # ---------- ПУТИ ----------
 
 
@@ -208,6 +241,11 @@ DEFAULT_SETTINGS = {
     "autofix_games": True,
     "mc_prefetch_assets": True,
     "mc_prefetch_libs": True,
+    # Прокси для всех загрузок (http://host:port) — применяется к env.
+    "proxy": "",
+    # GitHub-токен ТОЛЬКО из этого файла (chmod 600 при непустом значении);
+    # в коде/репозитории токенов нет. Нужен лишь для api.github.com fallback.
+    "gh_token": "",
 }
 
 # ---------- КОМАНДЫ ----------
@@ -221,7 +259,7 @@ EXPECTED_COMMANDS = [
     "worlds", "saveworlds", "loadworlds",
     "gamestatus", "stopgame", "waitgame", "games", "shaders",
     "fo-autofix", "mc-doctor", "autofix",
-    "selfupdate", "cleanup", "mc-server",
+    "selfupdate", "cleanup", "mc-server", "netcheck",
     "smooth", "game-doctor", "fps",
     "torrent",
 ]
@@ -266,13 +304,9 @@ DXVK_VERSIONS = ["v2.4.1", "v2.3.1", "v2.4", "v2.3"]
 # есть, но только 1.1/1.2 — для него подходит последняя ветка 1.x (Vulkan 1.1).
 DXVK_LEGACY_VERSION = "v1.10.3"
 
-WINETRICKS_MIRRORS = [
-    ("ghfast.top",                "https://ghfast.top/https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"),
-    ("ghproxy.net",               "https://ghproxy.net/https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"),
-    ("gh-proxy.com",              "https://gh-proxy.com/https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"),
-    ("gh.llkk.cc",                "https://gh.llkk.cc/https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"),
-    ("raw.githubusercontent.com", "https://raw.githubusercontent.com/Winetricks/winetricks/master/src/winetricks"),
-]
+# Единая цепочка raw-файлов: gh-прокси -> github.com/raw -> jsdelivr -> raw.
+WINETRICKS_MIRRORS = make_raw_file_mirrors(
+    "Winetricks", "winetricks", "master", "src/winetricks")
 
 ARIA2C_MIRRORS = [
     ("ghfast.top",       "https://ghfast.top/https://github.com/P3TERX/aria2-builder/releases/download/1.35.0_2020.09.04/aria2-1.35.0-static-linux-amd64.tar.gz"),
@@ -496,6 +530,11 @@ def make_github_mirrors(url):
     no_scheme = re.sub(r"^\w+://", "", url).lower()
     if no_scheme.startswith("api.github.com") or "://api.github.com" in url.lower():
         return []
+    # Архив репозитория (/archive/refs/heads/main.tar.gz) — отдельная цепочка
+    # codeload/github/прокси: /releases/ тут нет, старый код возвращал [].
+    ma = re.search(r"github\.com(?::\d+)?/([^/]+/[^/]+)/archive/(.+?)\.(tar\.gz|zip)$", url)
+    if ma:
+        return make_repo_archive_mirrors(ma.group(1), ma.group(2), ma.group(3))
     # Раньше путь вырезался жадным регэкспом «(.+?)/releases», из-за чего
     # адреса с портом (github.com:8080/owner/repo/releases/...) давали битые
     # зеркала (owner/repo:8080). Теперь host и path разделяются явно, а
@@ -557,6 +596,18 @@ QBITTORRENT_MIN_SIZE_MB = 60
 # Качается ТОЛЬКО из GitHub Releases ЭТОГО репозитория (владелец один раз
 # кладёт оригинальный exe в релиз с тегом ниже); сторонние файлопомойки не
 # используются. Подлинность — по закреплённому SHA-256 оригинального файла.
+# ---------- САМ ЛАУНЧЕР (selfupdate / netcheck) ----------
+SELFUPDATE_OWNER = "Godlike-Bagheera"
+SELFUPDATE_REPO = "wine-installer"
+SELFUPDATE_BRANCH = "main"
+
+# LunarG SDK — ТОЛЬКО последний фолбэк загрузчика Vulkan (WI_VULKAN_SDK=1):
+# бинарники SDK могут требовать glibc новее системной (РЕД ОС 8 = 2.28).
+VULKAN_SDK_VERSION = "1.3.296.0"
+VULKAN_SDK_URL = (
+    "https://sdk.lunarg.com/sdk/download/"
+    f"{VULKAN_SDK_VERSION}/linux/vulkansdk-linux-x86_64-{VULKAN_SDK_VERSION}.tar.xz")
+
 UTORRENT_OWNER = "Godlike-Bagheera"
 UTORRENT_REPO = "wine-installer"
 UTORRENT_TAG = "utorrent-2.2.1-25302"

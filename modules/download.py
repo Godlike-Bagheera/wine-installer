@@ -1,5 +1,7 @@
 """Скачивание с мультизеркал, докачкой, slow-mode, aria2c, HEAD-проверкой."""
+import json
 import os
+import re
 import ssl
 import time
 import shutil
@@ -76,6 +78,71 @@ def _looks_binary(path):
         return head == expected
     except Exception:
         return False
+
+
+def _looks_html(path):
+    """HTML-заглушка провайдера/прокси вместо ожидаемого файла.
+
+    Проверяем сигнатуру начала текста (DOCTYPE/<html>/<head>/<title>).
+    Для .html/.htm это ожидаемое содержимое — проверка не применяется.
+    """
+    p = Path(path)
+    if p.suffix.lower() in (".html", ".htm"):
+        return False
+    try:
+        with open(p, "rb") as f:
+            head = f.read(512).lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+    except OSError:
+        return False
+    return head.startswith((b"<!doctype html", b"<html", b"<head", b"<title"))
+
+
+def _gh_token():
+    """GitHub-токен ТОЛЬКО из settings.json (chmod 600), не из кода/env-логов."""
+    try:
+        from modules import config
+        tok = (config._user_settings().get("gh_token") or "").strip()
+        return tok or None
+    except Exception:
+        return None
+
+
+def _github_release_parts(url):
+    """(owner/repo, tag, filename) из URL releases/download или None."""
+    m = re.search(r"github\.com(?::\d+)?/([^/]+/[^/]+)/releases/download/"
+                  r"([^/]+)/([^/?#]+)", url or "")
+    return m.groups() if m else None
+
+
+def github_api_asset_mirrors(url):
+    """Фолбэк для релизных ассетов через api.github.com (жив в РФ).
+
+    github.com/release-ассеты редиректят на objects.githubusercontent.com,
+    который в РФ часто режется. api.github.com/repos/.../releases/tags/<tag>
+    отдаёт JSON с id ассета; сам ассет качается по /releases/assets/<id>
+    с Accept: application/octet-stream. Best-effort: при ошибке -> [].
+    """
+    parts = _github_release_parts(url)
+    if not parts:
+        return []
+    owner_repo, tag, fname = parts
+    api = f"https://api.github.com/repos/{owner_repo}/releases/tags/{tag}"
+    headers = {"User-Agent": "wine-installer", "Accept": "application/vnd.github+json"}
+    tok = _gh_token()
+    if tok:
+        headers["Authorization"] = f"token {tok}"
+    try:
+        req = urllib.request.Request(api, headers=headers)
+        with open_checked(req, 20) as r:
+            data = json.loads(r.read(4 * 1024 * 1024).decode("utf-8", "replace"))
+        for asset in data.get("assets", []):
+            if asset.get("name") == fname and asset.get("id"):
+                return [("api.github.com (ассет)",
+                         f"https://api.github.com/repos/{owner_repo}/releases/"
+                         f"assets/{asset['id']}")]
+    except Exception as e:
+        debug.dbg_exc(e, "github_api_asset_mirrors")
+    return []
 
 
 def _insecure_fallback_allowed():
@@ -157,12 +224,21 @@ def download_with_aria2(url, dest, silent=False):
         return None
 
 
-def try_download_manual(name, url, dest, silent=False):
+def try_download_manual(name, url, dest, silent=False, headers=None):
     debug.dbg(f"manual: {name}")
     if not silent:
         info(f"Пробую зеркало: {CYAN}{name}{RESET}")
     existing = dest.stat().st_size if dest.exists() else 0
-    headers = {"User-Agent": "Mozilla/5.0"}
+    hdr = {"User-Agent": "Mozilla/5.0"}
+    # Ассет через api.github.com требует явный Accept (иначе вернётся JSON).
+    if "/releases/assets/" in url and "api.github.com" in url:
+        hdr["Accept"] = "application/octet-stream"
+        tok = _gh_token()
+        if tok:
+            hdr["Authorization"] = f"token {tok}"
+    if headers:
+        hdr.update(headers)
+    headers = hdr
     if existing > 0:
         headers["Range"] = f"bytes={existing}-"
 
@@ -279,6 +355,15 @@ def try_download_manual(name, url, dest, silent=False):
             return False
         if not dest.exists() or dest.stat().st_size < 1024:
             return False
+        if _looks_html(dest):
+            debug.dbg(f"manual: {name} отдало HTML-заглушку, отбраковываю", level="WARN")
+            if not silent:
+                warn("  Зеркало отдало HTML-заглушку вместо файла — пробую другое")
+            try:
+                dest.unlink()
+            except OSError:
+                pass
+            return False
         size = dest.stat().st_size
         if not silent:
             ok(f"  Готово: {size/1024/1024:.1f} МБ")
@@ -328,7 +413,8 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
     # (jar/zip/tar.gz/mrpack) проверяем «магические» байты — иначе
     # HTML-заглушка от прокси, лежащая в кэше, считалась бы успешной
     # закачкой и ломала установку на этапе распаковки.
-    if dest.exists() and dest.stat().st_size >= min_size and _looks_binary(dest):
+    if dest.exists() and dest.stat().st_size >= min_size and _looks_binary(dest) \
+            and not _looks_html(dest):
         if not silent:
             info(f"{label}: уже скачан ({dest.stat().st_size / 1024 / 1024:.1f} МБ)")
         return True
@@ -358,15 +444,30 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False):
                 return True
     for name, url in mirrors_sorted:
         if try_download_manual(name, url, dest, silent=silent):
-            if dest.exists() and dest.stat().st_size >= min_size and _looks_binary(dest):
+            if dest.exists() and dest.stat().st_size >= min_size \
+                    and _looks_binary(dest) and not _looks_html(dest):
                 return True
-            if dest.exists() and not _looks_binary(dest):
+            if dest.exists() and (not _looks_binary(dest) or _looks_html(dest)):
                 # зеркало отдало HTML вместо бинарника — чистим и идём дальше
                 debug.dbg(f"download_file: зеркало {name} отдало HTML, удаляю {dest.name}")
                 try:
                     dest.unlink()
                 except Exception as e:
                     debug.dbg_exc(e, "download")
+    # Единый фолбэк для релизных ассетов GitHub: api.github.com (жив в РФ,
+    # когда objects.githubusercontent.com режется). Работает для ЛЮБОЙ
+    # качалки проекта (Wine/DXVK/JDK/aria2c/Goldberg) — один общий путь.
+    for _name, url in mirrors_sorted:
+        api_mirrors = github_api_asset_mirrors(url)
+        if not api_mirrors:
+            continue
+        for aname, aurl in api_mirrors:
+            debug.dbg(f"download_file: API-фолбэк ассета {aname}")
+            if try_download_manual(aname, aurl, dest, silent=silent):
+                if dest.exists() and dest.stat().st_size >= min_size \
+                        and _looks_binary(dest) and not _looks_html(dest):
+                    return True
+        break
     if not silent:
         err(f"Не удалось скачать {label}.")
     return False

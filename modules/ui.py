@@ -42,6 +42,7 @@ from modules.shaders import cmd_shaders
 from modules import gamestate
 from modules.mcdoctor import cmd_mc_doctor
 from modules.smooth import cmd_smooth, cmd_game_doctor, cmd_fps
+from modules.netcheck import cmd_netcheck
 from modules import autofix
 from modules import torrent as torrent_mod
 from modules.prefix import get_wine_env
@@ -155,6 +156,7 @@ COMMAND_REGISTRY = {
     "fps": lambda a="": cmd_fps(), "фпс": lambda a="": cmd_fps(),
     "autofix": lambda a="": _cmd_autofix(), "автофиксигр": lambda a="": _cmd_autofix(),
     "selfupdate": lambda a="": cmd_selfupdate(), "самообновление": lambda a="": cmd_selfupdate(),
+    "netcheck": lambda a="": cmd_netcheck(), "сеть": lambda a="": cmd_netcheck(),
     "cleanup": lambda a="": cmd_cleanup(), "очистка": lambda a="": cmd_cleanup(),
     "mc-server": lambda a="": cmd_mc_server(), "mcserver": lambda a="": cmd_mc_server(),
     "optifine": lambda a="": setup_optifine(), "оф": lambda a="": setup_optifine(),
