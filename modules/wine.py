@@ -96,6 +96,25 @@ def download_dxvk(silent=False):
         return False
 
 
+def _dxvk_branch_tag():
+    """Метка ветки установленного DXVK: legacy (есть setup_dxvk.sh) / modern."""
+    return "legacy" if (DXVK_DIR / "setup_dxvk.sh").exists() else "modern"
+
+
+def reset_dxvk_markers():
+    """Сбрасывает маркеры .dxvk_installed во всех префиксах (смена ветки)."""
+    from modules.config import PREFIXES_DIR, DEFAULT_PREFIX
+    try:
+        prefs = [DEFAULT_PREFIX, *PREFIXES_DIR.glob("*")]
+    except OSError:
+        prefs = [DEFAULT_PREFIX]
+    for pref in prefs:
+        try:
+            (pref / ".dxvk_installed").unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def install_dxvk_to_wine(exe_path=None):
     """Ставит DXVK DLL в префикс.
 
@@ -109,9 +128,10 @@ def install_dxvk_to_wine(exe_path=None):
     if not system32.exists() or not DXVK_DIR.exists():
         return False
     marker = prefix / ".dxvk_installed"
+    want_marker = f"{DXVK_DIR}:{_dxvk_branch_tag()}"
     if marker.exists():
         try:
-            if marker.read_text(encoding="utf-8").strip() == str(DXVK_DIR):
+            if marker.read_text(encoding="utf-8").strip() == want_marker:
                 return True
         except Exception as e:
             debug.dbg_exc(e, "wine")
@@ -131,7 +151,7 @@ def install_dxvk_to_wine(exe_path=None):
                 for dll in x32.glob("*.dll"):
                     shutil.copy2(dll, system32 / dll.name)
         try:
-            marker.write_text(str(DXVK_DIR), encoding="utf-8")
+            marker.write_text(want_marker, encoding="utf-8")
         except Exception as e:
             debug.dbg_exc(e, "wine")
         return True
@@ -140,9 +160,28 @@ def install_dxvk_to_wine(exe_path=None):
         return False
 
 
-def cmd_dxvk():
+def cmd_dxvk(arg=""):
+    """dxvk — переустановка; dxvk legacy|modern|auto — выбор ветки под Vulkan."""
     from modules.colors import MAGENTA
     from modules.prefix import ensure_prefix
+    from modules.settings import load_settings, save_settings
+    arg = (arg or "").strip().lower()
+    if arg in ("legacy", "легаси", "modern", "модерн", "auto", "авто"):
+        val = {"legacy": True, "легаси": True, "modern": False, "модерн": False}.get(arg, "auto")
+        s = load_settings()
+        s["dxvk_legacy"] = val
+        save_settings(s)
+        label = "legacy 1.10.3" if val is True else ("modern 2.x" if val is False else "авто (по Vulkan)")
+        ok(f"Ветка DXVK: {label}")
+        shutil.rmtree(DXVK_DIR, ignore_errors=True)
+        reset_dxvk_markers()
+        if download_dxvk():
+            if ensure_prefix():
+                install_dxvk_to_wine()
+                ok("DXVK переустановлен — перезапусти игру")
+        else:
+            warn("DXVK не скачался (сеть) — повтори позже")
+        return
     if DXVK_DIR.exists():
         try:
             answer = input(f"{MAGENTA}Переустановить DXVK? [y/N]: {RESET}").strip().lower()
@@ -151,9 +190,7 @@ def cmd_dxvk():
         if answer not in ("y", "yes", "д", "да"):
             return
         shutil.rmtree(DXVK_DIR, ignore_errors=True)
-        marker = WINE_PREFIX / ".dxvk_installed"
-        if marker.exists():
-            marker.unlink()
+        reset_dxvk_markers()
     if download_dxvk():
         if ensure_prefix():
             install_dxvk_to_wine()
