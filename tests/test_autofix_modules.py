@@ -85,7 +85,10 @@ gz.write_bytes(b"\x1f\x8b\x08\x00rest")
 check("gzip НЕ считается HTML", not download._looks_html(gz))
 
 print("== 3. Vulkan-probe: честный отказ без загрузчика ==")
-res = vp.vulkan_probe(libdirs=[str(tmp / "nolib")])
+# Изоляция от системного libvulkan (на CI-раннере он установлен): форсируем
+# отказ загрузчика, чтобы тест был детерминированным на любой ОС.
+with mock.patch.object(vp.C, "CDLL", side_effect=OSError("libvulkan.so.1: cannot open shared object")):
+    res = vp.vulkan_probe(libdirs=[str(tmp / "nolib")])
 check("probe возвращает dict", isinstance(res, dict))
 check("без загрузчика ok=False", res["ok"] is False)
 check("без загрузчика есть error", bool(res["error"]))
