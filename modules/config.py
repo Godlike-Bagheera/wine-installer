@@ -174,6 +174,10 @@ WINE_BIN = WINE_DIR / "wine.AppImage"
 WINE_ALT_BIN = WINE_DIR / "wine-staging.AppImage"
 RUNEXE = WINE_DIR / "runexe"
 DXVK_DIR = WINE_DIR / "dxvk"
+# Portable gamescope (AppImage, работает на любом дистрибутиве, без FUSE/root).
+GAMESCOPE_APPIMAGE = WINE_DIR / "gamescope.AppImage"
+GAMESCOPE_OWNER = "pkgforge-dev"
+GAMESCOPE_REPO = "gamescope-AppImage"
 WINETRICKS_BIN = BIN_DIR / "winetricks"
 ARIA2C_BIN = BIN_DIR / "aria2c"
 
@@ -239,6 +243,7 @@ DEFAULT_SETTINGS = {
     "use_dxvk_gplasync": False,
     "use_mangohud": False,
     "use_gamescope": False,
+    "use_gamescope_fsr": False,
     "use_tts_notify": False,
     "use_per_game_prefix": False,
     "log_keep_days": 30,

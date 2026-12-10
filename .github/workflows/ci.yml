@@ -59,3 +59,4 @@ jobs:
           python tests/test_d3d_detect.py
           python tests/test_smooth_laa.py
           python tests/test_mangohud.py
+          python tests/test_gamescope.py

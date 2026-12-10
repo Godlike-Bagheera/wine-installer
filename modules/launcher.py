@@ -391,9 +391,16 @@ def _build_cmd(path, use_gm, wine_bin=None):
         base_cmd = ["gamemoderun"] + base_cmd
 
     if state.USE_GAMESCOPE:
-        gs = shutil.which("gamescope")
+        from modules import gamescope as gs_mod
+        gs = gs_mod.find_gamescope()
+        if not gs:
+            gs = gs_mod.download_gamescope(silent=True)
         if gs:
-            base_cmd = [gs, "-W", "1920", "-H", "1080", "-f", "--"] + base_cmd
+            fsr = getattr(state, "USE_GAMESCOPE_FSR", False)
+            base_cmd = [gs] + gs_mod.build_wrapper(base_cmd, fsr=fsr)
+        else:
+            warn("gamescope не найден и portable не скачался — запускаю без него")
+            hint(gs_mod.admin_hint())
 
     return base_cmd
 

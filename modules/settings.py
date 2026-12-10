@@ -51,6 +51,7 @@ def apply_settings():
     state.USE_DXVK_GPLASYNC = bool(s.get("use_dxvk_gplasync", False))
     state.USE_MANGOHUD = bool(s.get("use_mangohud", False))
     state.USE_GAMESCOPE = bool(s.get("use_gamescope", False))
+    state.USE_GAMESCOPE_FSR = bool(s.get("use_gamescope_fsr", False))
     state.USE_TTS_NOTIFY = bool(s.get("use_tts_notify", False))
     state.USE_PER_GAME_PREFIX = bool(s.get("use_per_game_prefix", False))
     state.AUTOFIX_GAMES = bool(s.get("autofix_games", True))
