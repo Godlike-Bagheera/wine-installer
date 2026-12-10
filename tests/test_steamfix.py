@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""steamfix / Goldberg: авто-скачивание и установка steam_api.dll без ручных действий.
+
+Self-contained (как test_fixes.py): fake HOME, фиктивные PE-DLL, собственный
+7z-райтер (LZMA2) для проверки modules/sevenz.py, моки сети. Реальные источники
+(GitHub gbe_fork / GitLab Goldberg) не трогаем — всё мокается.
+"""
+import inspect
+import io
+import lzma
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import zipfile
+import zlib
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+os.environ["HOME"] = tempfile.mkdtemp(prefix="fakehome_")
+os.environ["WI_FAKE_HOME"] = "1"
+
+import modules.goldberg as gb                 # noqa: E402
+import modules.commands as commands           # noqa: E402
+import modules.sevenz as sevenz               # noqa: E402
+
+fails = []
+
+
+def check(name, cond):
+    print(f"  {'OK ' if cond else 'FAIL'} {name}")
+    if not cond:
+        fails.append(name)
+
+
+# ── минимальный 7z-райтер (LZMA2, один folder) — для проверки sevenz.py ──
+def _wnum(v):
+    if v < 0x80:
+        return bytes([v])
+    k = 1
+    while k < 8 and v >= (1 << (7 * (k + 1))):
+        k += 1
+    mask = 0x80 >> k
+    first = ((0xFF << (8 - k)) & 0xFF) | ((v >> (8 * k)) & (mask - 1))
+    return bytes([first]) + bytes((v >> (8 * i)) & 0xFF for i in range(k))
+
+
+def make_7z(files):
+    names = list(files)
+    blobs = [files[n] for n in names]
+    raw = b"".join(blobs)
+    comp = lzma.compress(raw, format=lzma.FORMAT_RAW,
+                         filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 1 << 20}])
+    folder = _wnum(1) + bytes([0x21, 0x21]) + _wnum(1) + bytes([16])
+    packinfo = bytes([0x06]) + _wnum(0) + _wnum(1) + bytes([0x09]) + _wnum(len(comp)) + bytes([0x00])
+    unpackinfo = (bytes([0x07, 0x0B]) + _wnum(1) + bytes([0x00]) + folder
+                  + bytes([0x0C]) + _wnum(len(raw))
+                  + bytes([0x0A, 0x01]) + struct.pack("<I", zlib.crc32(raw)) + bytes([0x00]))
+    n = len(names)
+    sub = bytes([0x08, 0x0D]) + _wnum(n)
+    if n > 1:
+        sub += bytes([0x09]) + b"".join(_wnum(len(b)) for b in blobs[:-1])
+    sub += (bytes([0x0A, 0x01])
+            + b"".join(struct.pack("<I", zlib.crc32(b)) for b in blobs) + bytes([0x00]))
+    streams = bytes([0x04]) + packinfo + unpackinfo + sub + bytes([0x00])
+    namestr = ("\x00".join(names) + "\x00").encode("utf-16-le")
+    filesinfo = (bytes([0x05]) + _wnum(n)
+                 + _wnum(0x11) + _wnum(1 + len(namestr)) + bytes([0x00]) + namestr + bytes([0x00]))
+    header = bytes([0x01]) + streams + filesinfo + bytes([0x00])
+    start = struct.pack("<QQI", len(comp), len(header), zlib.crc32(header))
+    sig = b"7z\xbc\xaf\x27\x1c" + bytes([0, 4]) + struct.pack("<I", zlib.crc32(start)) + start
+    return sig + comp + header
+
+
+def fake_pe(want64, tag=b""):
+    buf = bytearray(0x200)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3c, 0x80)
+    buf[0x80:0x84] = b"PE\x00\x00"
+    struct.pack_into("<H", buf, 0x84, 0x8664 if want64 else 0x14c)
+    buf[0x100:0x100 + len(tag)] = tag
+    return bytes(buf)
+
+
+EXP32 = fake_pe(False, b"EXPERIMENTAL32")
+EXP64 = fake_pe(True, b"EXPERIMENTAL64")
+REG32 = fake_pe(False, b"REGULAR32")
+REG64 = fake_pe(True, b"REGULAR64")
+SC32 = fake_pe(False, b"STEAMCLIENT32")
+SC64 = fake_pe(True, b"STEAMCLIENT64")
+
+print("== 1. sevenz: реальный LZMA2-архив, извлечение байт-в-байт ==")
+arc_files = {
+    "regular/x32/steam_api.dll": REG32,
+    "regular/x64/steam_api64.dll": REG64,
+    "experimental/x32/steam_api.dll": EXP32,
+    "experimental/x64/steam_api64.dll": EXP64,
+    "experimental/x32/steamclient.dll": SC32,
+    "experimental/x64/steamclient64.dll": SC64,
+}
+ARC = make_7z(arc_files)
+lst = sevenz.list_files(ARC)
+check("sevenz.list_files: 6 файлов", len(lst) == 6)
+found = sevenz.extract(ARC, {"steam_api.dll", "steam_api64.dll"}, path_filter="experimental")
+check("sevenz: experimental извлечён байт-в-байт",
+      found.get("experimental/x32/steam_api.dll") == EXP32
+      and found.get("experimental/x64/steam_api64.dll") == EXP64)
+
+print("== 2. _pick_asset: только Windows-эмулятор .7z ==")
+rel = {"assets": [
+    {"name": "emu-linux-release.7z", "browser_download_url": "u/linux"},
+    {"name": "win_client_release.7z", "browser_download_url": "u/client"},
+    {"name": "emu-win-release-debug.7z", "browser_download_url": "u/debug"},
+    {"name": "emu-win-release.7z", "browser_download_url": "u/win"},
+]}
+check("_pick_asset выбирает emu-win-release.7z", gb._pick_asset(rel) == "u/win")
+check("_pick_asset: нет подходящего -> None", gb._pick_asset({"assets": []}) is None)
+
+print("== 3. _valid_pe: разрядность машины ==")
+check("PE i386 валиден как 32", gb._valid_pe(EXP32, False))
+check("PE AMD64 валиден как 64", gb._valid_pe(EXP64, True))
+check("PE i386 НЕ валиден как 64", not gb._valid_pe(EXP32, True))
+check("мусор НЕ валиден", not gb._valid_pe(b"not a pe at all" * 40, False))
+
+tmp = Path(tempfile.mkdtemp(prefix="steamfix_"))
+
+
+def fresh_cache():
+    d = tmp / ("cache_" + os.urandom(4).hex())
+    d.mkdir(parents=True)
+    return d
+
+
+def serve_arc(mirrors, dest, label, **kw):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_bytes(ARC)
+    return True
+
+
+print("== 4. download_goldberg: GitHub .7z -> кэш, experimental приоритет ==")
+cache = fresh_cache()
+with mock.patch.object(gb, "GOLDBERG_DIR", cache), \
+     mock.patch.object(gb, "release_url", return_value="https://github.com/x/emu-win-release.7z"), \
+     mock.patch.object(gb, "download_file", side_effect=serve_arc):
+    dlls = gb.download_goldberg()
+    check("download_goldberg: обязательные DLL получены",
+          "steam_api.dll" in dlls and "steam_api64.dll" in dlls)
+    check("download_goldberg: experimental приоритетнее regular",
+          dlls["steam_api.dll"].read_bytes() == EXP32 and dlls["steam_api64.dll"].read_bytes() == EXP64)
+    check("download_goldberg: steamclient бонусом", "steamclient64.dll" in dlls)
+    check("кэш: повтор без скачивания", gb._cached().get("steam_api.dll") is not None)
+
+print("== 5. install_for_exe: DLL + бэкап оригинала + appid ==")
+game = tmp / "MyGame"
+game.mkdir()
+exe = game / "game.exe"
+exe.write_bytes(b"MZ fake exe")
+(game / "steam_api.dll").write_bytes(b"ORIGINAL_VALVE_DLL")
+cache = fresh_cache()
+with mock.patch.object(gb, "GOLDBERG_DIR", cache), \
+     mock.patch.object(gb, "release_url", return_value="https://github.com/x/emu-win-release.7z"), \
+     mock.patch.object(gb, "download_file", side_effect=serve_arc), \
+     mock.patch.object(gb, "_appid_from_store", return_value=None):
+    n = gb.install_for_exe(exe)
+check("install_for_exe: скопированы DLL (>=2)", n >= 2)
+check("install_for_exe: Goldberg steam_api.dll у игры", (game / "steam_api.dll").read_bytes() == EXP32)
+check("install_for_exe: оригинал сохранён в .steam_orig",
+      (game / "steam_api.dll.steam_orig").read_bytes() == b"ORIGINAL_VALVE_DLL")
+check("install_for_exe: steam_appid.txt создан", (game / "steam_appid.txt").exists())
+check("install_for_exe: steam_settings/configs.main.ini offline",
+      "offline=1" in (game / "steam_settings" / "configs.main.ini").read_text())
+
+print("== 6. detect_appid: файлы игры -> appmanifest -> 480 ==")
+g2 = tmp / "Game2"
+g2.mkdir()
+(g2 / "steam_appid.txt").write_text("123456\n")
+check("detect_appid: из steam_appid.txt", gb.detect_appid(g2) == "123456")
+g3 = tmp / "Game3"
+g3.mkdir()
+with mock.patch.object(gb, "_appid_from_manifest", return_value="777"), \
+     mock.patch.object(gb, "_appid_from_store", return_value=None):
+    check("detect_appid: из appmanifest", gb.detect_appid(g3) == "777")
+g4 = tmp / "Game4"
+g4.mkdir()
+with mock.patch.object(gb, "_appid_from_manifest", return_value=None), \
+     mock.patch.object(gb, "_appid_from_store", return_value=None):
+    check("detect_appid: фолбек 480", gb.detect_appid(g4) == "480")
+
+print("== 7. GitLab-фолбек: GitHub недоступен -> zip с GitLab ==")
+zbuf = io.BytesIO()
+with zipfile.ZipFile(zbuf, "w") as z:
+    z.writestr("steam_api.dll", EXP32)
+    z.writestr("steam_api64.dll", EXP64)
+ZBYTES = zbuf.getvalue()
+
+
+def dl_gitlab(mirrors, dest, label, **kw):
+    if any("gitlab" in u.lower() for _, u in mirrors):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(ZBYTES)
+        return True
+    return False   # GitHub «недоступен»
+
+
+cache = fresh_cache()
+with mock.patch.object(gb, "GOLDBERG_DIR", cache), \
+     mock.patch.object(gb, "release_url", return_value="https://github.com/x/emu-win-release.7z"), \
+     mock.patch.object(gb, "_gitlab_zip_url", return_value="https://gitlab.com/x/goldberg.zip"), \
+     mock.patch.object(gb, "download_file", side_effect=dl_gitlab):
+    dlls = gb.download_goldberg()
+check("GitLab-фолбек: DLL получены из zip",
+      dlls.get("steam_api.dll") and dlls["steam_api.dll"].read_bytes() == EXP32)
+
+print("== 8. cmd_steamfix: вызывает install_for_exe, без ручных скачиваний ==")
+called = {}
+with mock.patch.object(commands, "find_exe", return_value=[exe]), \
+     mock.patch.object(gb, "install_for_exe", side_effect=lambda e, appid=None: called.update(exe=e) or 2):
+    commands.cmd_steamfix("game")
+check("cmd_steamfix -> install_for_exe(exe)", called.get("exe") == exe)
+src = inspect.getsource(commands.cmd_steamfix)
+check("cmd_steamfix: нет ручной подсказки «Скачай Goldberg»", "Скачай Goldberg" not in src)
+check("cmd_steamfix: использует goldberg.install_for_exe", "install_for_exe" in src)
+
+print()
+if fails:
+    print(f"ПРОВАЛОВ: {len(fails)} -> {fails}")
+    sys.exit(1)
+print("ВСЕ ПРОВЕРКИ STEAMFIX ПРОЙДЕНЫ")
+shutil.rmtree(tmp, ignore_errors=True)

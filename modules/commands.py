@@ -400,25 +400,12 @@ def cmd_log():
 
 
 def cmd_steamfix(name):
+    """Авто-фикс Steam: сам качает Goldberg и кладёт steam_api.dll + appid у игры."""
     info(f"Ищу '{name}'...")
-    found_any = False
-    for candidate in [WINE_PREFIX / "drive_c" / "windows" / "system32",
-                      WINE_PREFIX / "drive_c" / "windows" / "syswow64"]:
-        if candidate.exists():
-            try:
-                if list(candidate.glob("steam_api*.dll")):
-                    found_any = True
-                    break
-            except Exception as e:
-                debug.dbg_exc(e, "commands")
-    if not found_any:
-        warn("steam_api.dll нет в префиксе — команда бесполезна")
-        hint("Скачай Goldberg: https://github.com/Detanup01/gbe_fork/releases")
-        hint("Положи steam_api.dll и steam_api64.dll рядом с .exe игры")
-        return
     results = find_exe(name)
     if not results:
         err(f"Файл '{name}' не найден.")
+        hint("Укажи имя .exe или путь: steamfix <имя игры>")
         return
     if len(results) > 1:
         for i, r in enumerate(results, 1):
@@ -434,37 +421,14 @@ def cmd_steamfix(name):
             return
     else:
         exe = results[0]
-    target_dir = exe.parent
-    info(f"Папка игры: {target_dir}")
-    syswow64 = WINE_PREFIX / "drive_c" / "windows" / "syswow64"
-    system32 = WINE_PREFIX / "drive_c" / "windows" / "system32"
-    copied = 0
-    for dll_name, src_dirs in [("steam_api.dll", [syswow64, system32]),
-                                ("steam_api64.dll", [system32, syswow64])]:
-        dest = target_dir / dll_name
-        if dest.exists():
-            info(f"{dll_name} уже есть")
-            continue
-        for src_dir in src_dirs:
-            src = src_dir / dll_name
-            if src.exists():
-                try:
-                    shutil.copy2(src, dest)
-                    ok(f"Скопирован {dll_name}")
-                    copied += 1
-                    break
-                except Exception as e:
-                    warn(f"Не скопировать {dll_name}: {e}")
-    appid_file = target_dir / "steam_appid.txt"
-    if not appid_file.exists():
-        appid_file.write_text("480\n", encoding="utf-8")
-        ok("Создан steam_appid.txt (480)")
-        copied += 1
-    if copied == 0:
-        warn("Ничего не скопировано")
+    info(f"Папка игры: {exe.parent}")
+    from modules import goldberg
+    n = goldberg.install_for_exe(exe)
+    if n:
+        ok(f"Steam-фикс готов: {n} DLL Goldberg + steam_appid.txt")
+        hint("Запускай игру как обычно — Steam не нужен (offline-режим)")
     else:
-        ok(f"Steam-заглушка ({copied} изменений)")
-
+        err("Steam-фикс не установлен: Goldberg не скачался")
 
 def cmd_download(args):
     if not args:

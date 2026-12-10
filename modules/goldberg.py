@@ -1,30 +1,58 @@
-"""Goldberg Steam-эмулятор: официальный релиз gbe_fork → steam_api.dll у игры.
+"""Goldberg Steam-эмулятор: авто-скачивание официального релиза → steam_api.dll у игры.
 
-Релизы Detanup01/gbe_fork выкладывают Windows-сборки в .7z — распаковываем
-собственным минимальным 7z-ридером (modules/sevenz.py, чистая stdlib).
-Качаем через gh-зеркала (как весь проект). Целостность: CRC32 из архива +
-PE-заголовок (MZ/PE и разрядность машины). Только официальный GitHub-релиз,
-никаких сторонних файлопомоек.
+Команда `steamfix` больше НИЧЕГО не требует вручную: модуль сам качает
+официальный релиз Detanup01/gbe_fork (GitHub, через gh-зеркала), а при
+недоступности GitHub — запасной оригинальный Goldberg с GitLab. Распаковка
+собственным 7z-ридером (modules/sevenz.py, чистая stdlib) или zipfile.
+Рядом с .exe кладутся steam_api.dll/steam_api64.dll (+ steamclient при
+наличии) с бэкапом оригиналов; AppID определяется автоматически.
+Целостность: CRC32 из архива + PE-заголовок (MZ/PE и разрядность машины).
+Только официальные источники (GitHub-релиз / GitLab), без файлопомоек.
 """
+import io
 import json
 import re
+import shutil
 import struct
+import urllib.parse
 import urllib.request
+import zipfile
+from pathlib import Path
+
 from modules import debug
-from modules.colors import ok, warn
-from modules.config import WINE_DIR, make_github_mirrors
+from modules.colors import ok, info, warn, err, hint
+from modules.config import WINE_DIR, WINE_PREFIX, make_github_mirrors
 from modules.download import download_file, open_checked
 
 GOLDBERG_API = "https://api.github.com/repos/Detanup01/gbe_fork/releases/latest"
 GOLDBERG_PIN_URL = ("https://github.com/Detanup01/gbe_fork/releases/download/"
                     "release-2026_09_27/emu-win-release-vs22.7z")
+# Запасной источник: оригинальный Goldberg на GitLab (часто доступен, когда
+# GitHub и его зеркала заблокированы). Отдаёт .zip с теми же steam_api.dll.
+GOLDBERG_GITLAB_API = ("https://gitlab.com/api/v4/projects/"
+                       "Mr_Goldberg%2Fgoldberg_emulator/releases")
 GOLDBERG_DIR = WINE_DIR / "goldberg"
-_DLLS = ("steam_api.dll", "steam_api64.dll")
+_DLLS = ("steam_api.dll", "steam_api64.dll")            # обязательные
+_OPT_DLLS = ("steamclient.dll", "steamclient64.dll")    # если есть в архиве
+_ALL_DLLS = _DLLS + _OPT_DLLS
+_7Z_SIG = b"7z\xbc\xaf\x27\x1c"
 
 
 def _pick_asset(release):
-    cands = [a for a in release.get("assets", [])
-             if re.match(r"emu-win-release.*\.7z$", a.get("name", ""), re.I)]
+    """Windows-эмулятор .7z: emu-win-release*, без linux/client/debug."""
+    assets = release.get("assets", [])
+
+    def win7z(a):
+        n = a.get("name", "").lower()
+        return (n.endswith(".7z") and "linux" not in n
+                and "client" not in n and "debug" not in n)
+
+    cands = [a for a in assets
+             if re.match(r"emu-win-release.*\.7z$", a.get("name", ""), re.I) and win7z(a)]
+    if not cands:
+        cands = [a for a in assets if win7z(a) and "emu-win" in a.get("name", "").lower()]
+    if not cands:
+        cands = [a for a in assets if win7z(a)]
     if not cands:
         return None
     cands.sort(key=lambda a: ("vs22" not in a["name"].lower(), a["name"]))
@@ -65,7 +93,7 @@ def _valid_pe(blob, want64):
 
 def _cached():
     out = {}
-    for name in _DLLS:
+    for name in _ALL_DLLS:
         p = GOLDBERG_DIR / name
         try:
             if p.is_file() and _valid_pe(p.read_bytes(), name.endswith("64.dll")):
@@ -75,40 +103,109 @@ def _cached():
     return out
 
 
+def _extract_dlls(data, is_zip):
+    """{basename: blob} из архива; экспериментальные сборки приоритетнее."""
+    if is_zip:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            pairs = [(n, z.read(n)) for n in z.namelist() if not n.endswith("/")]
+    else:
+        from modules import sevenz
+        ext = sevenz.extract(data, set(_ALL_DLLS), path_filter="experimental")
+        if not any(k.replace("\\", "/").rsplit("/", 1)[-1] in _DLLS for k in ext):
+            ext = sevenz.extract(data, set(_ALL_DLLS))
+        pairs = list(ext.items())
+    best = {}
+    for full, blob in pairs:
+        base = full.replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if base not in _ALL_DLLS:
+            continue
+        rank = ("experimental" not in full.lower(), full.lower())
+        if base not in best or rank < best[base][0]:
+            best[base] = (rank, blob)
+    out = {}
+    for base, (_rank, blob) in best.items():
+        if _valid_pe(blob, base.endswith("64.dll")):
+            out[base] = blob
+        else:
+            warn(f"Goldberg: {base} не прошёл проверку PE — пропускаю")
+    return out
+
+
+def _gitlab_zip_url():
+    try:
+        req = urllib.request.Request(GOLDBERG_GITLAB_API,
+                                     headers={"User-Agent": "Mozilla/5.0"})
+        r = open_checked(req, 15)
+        try:
+            data = json.loads(r.read(4 * 1024 * 1024).decode("utf-8", "replace"))
+        finally:
+            r.close()
+        for rel in data:
+            for link in rel.get("assets", {}).get("links", []):
+                if link.get("name", "").lower().endswith(".zip"):
+                    return link.get("url")
+    except Exception as e:
+        debug.dbg_exc(e, "goldberg/gitlab_api")
+    return None
+
+
+def _gitlab_fallback():
+    url = _gitlab_zip_url()
+    if not url:
+        return {}
+    info("GitHub недоступен — пробую запасной Goldberg с GitLab")
+    zarc = GOLDBERG_DIR / "goldberg_gitlab.zip"
+    if not download_file([("GitLab (прямой)", url)], zarc,
+                         "Goldberg (GitLab)", min_size_mb=1):
+        return {}
+    try:
+        data = zarc.read_bytes()
+        if data[:2] != b"PK":
+            warn("Goldberg GitLab: скачанный архив битый — удаляю")
+            zarc.unlink(missing_ok=True)
+            return {}
+        return _extract_dlls(data, is_zip=True)
+    except Exception as e:
+        debug.dbg_exc(e, "goldberg/gitlab_extract")
+        return {}
+
+
 def download_goldberg():
-    """Качает официальный релиз, извлекает regular steam_api.dll/steam_api64.dll.
+    """Качает официальный релиз, извлекает steam_api.dll/steam_api64.dll (+steamclient).
 
     Возвращает {имя: Path} (кэш в ~/wine-portable/goldberg) или {} при неудаче.
+    Источник: GitHub gbe_fork (.7z) → запасной GitLab Goldberg (.zip).
     """
     cached = _cached()
-    if len(cached) == len(_DLLS):
+    if all(n in cached for n in _DLLS):
         return cached
-    from modules import sevenz
     try:
         GOLDBERG_DIR.mkdir(parents=True, exist_ok=True)
     except OSError as e:
         debug.dbg_exc(e, "goldberg/mkdir")
         return {}
+    blobs = {}
     arc = GOLDBERG_DIR / "emu-win.7z"
     url = release_url()
-    if not download_file(make_github_mirrors(url), arc, "Goldberg (gbe_fork)", min_size_mb=1):
-        return {}
-    try:
-        data = arc.read_bytes()
-        found = sevenz.extract(data, set(_DLLS), path_filter="regular")
-        if len(found) < len(_DLLS):
-            found = sevenz.extract(data, set(_DLLS))
-    except Exception as e:
-        debug.dbg_exc(e, "goldberg/extract")
+    if download_file(make_github_mirrors(url), arc, "Goldberg (gbe_fork)", min_size_mb=1):
+        try:
+            data = arc.read_bytes()
+            if data[:6] == _7Z_SIG:
+                blobs = _extract_dlls(data, is_zip=False)
+            else:
+                warn("Goldberg: скачанный архив битый — удаляю")
+                arc.unlink(missing_ok=True)
+        except Exception as e:
+            debug.dbg_exc(e, "goldberg/extract")
+    if not all(n in blobs for n in _DLLS):
+        for k, v in _gitlab_fallback().items():
+            blobs.setdefault(k, v)
+    if not all(n in blobs for n in _DLLS):
+        err("Не удалось скачать Goldberg ни с GitHub, ни с GitLab")
+        hint("Проверь сеть; зеркала настраиваются в settings.json (gh_proxies)")
         return {}
     out = {}
-    for full, blob in sorted(found.items(), key=lambda kv: "regular" not in kv[0].lower()):
-        base = full.replace("\\", "/").rsplit("/", 1)[-1].lower()
-        if base not in _DLLS:
-            continue
-        if not _valid_pe(blob, base.endswith("64.dll")):
-            warn(f"Goldberg: {base} не прошёл проверку PE — пропускаю")
-            continue
+    for base, blob in blobs.items():
         dest = GOLDBERG_DIR / base
         try:
             dest.write_bytes(blob)
@@ -118,3 +215,113 @@ def download_goldberg():
     if out:
         ok(f"Goldberg скачан и проверен ({', '.join(sorted(out))})")
     return out
+
+
+def _appid_from_manifest(game_dir):
+    """AppID из appmanifest_*.acf Steam в префиксе (по имени папки игры)."""
+    steamapps = WINE_PREFIX / "drive_c" / "Program Files (x86)" / "Steam" / "steamapps"
+    gname = Path(game_dir).name.lower()
+    try:
+        for acf in steamapps.glob("appmanifest_*.acf"):
+            txt = acf.read_text(encoding="utf-8", errors="replace")
+            aid = re.search(r'"appid"\s+"(\d+)"', txt)
+            if not aid:
+                continue
+            inst = re.search(r'"installdir"\s+"([^"]+)"', txt)
+            nm = re.search(r'"name"\s+"([^"]+)"', txt)
+            for cand in (inst.group(1) if inst else "", nm.group(1) if nm else ""):
+                cl = cand.lower()
+                if cl and (cl == gname or gname in cl or cl in gname):
+                    return aid.group(1)
+    except OSError:
+        pass
+    return None
+
+
+def _appid_from_store(name):
+    """Поиск AppID в Steam Store по имени игры (best-effort, без блокировки)."""
+    try:
+        q = urllib.parse.quote(name)
+        url = f"https://store.steampowered.com/api/storesearch/?term={q}&l=russian&cc=RU"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        r = open_checked(req, 8)
+        try:
+            data = json.loads(r.read(2 * 1024 * 1024).decode("utf-8", "replace"))
+        finally:
+            r.close()
+        items = data.get("items") or []
+        if items and items[0].get("id"):
+            return str(items[0]["id"])
+    except Exception as e:
+        debug.dbg_exc(e, "goldberg/store_search")
+    return None
+
+
+def detect_appid(game_dir, exe=None):
+    """Авто-определение AppID: файлы игры → appmanifest Steam → поиск в Steam → 480."""
+    game_dir = Path(game_dir)
+    for p in (game_dir / "steam_appid.txt", game_dir / "steam_settings" / "steam_appid.txt"):
+        try:
+            t = p.read_text(encoding="utf-8", errors="replace").strip()
+            if t.isdigit():
+                info(f"AppID {t} из {p.name}")
+                return t
+        except OSError:
+            continue
+    try:
+        ini = (game_dir / "steam_settings" / "configs.main.ini").read_text(
+            encoding="utf-8", errors="replace")
+        m = re.search(r"^\s*appid\s*=\s*(\d+)", ini, re.M)
+        if m:
+            return m.group(1)
+    except OSError:
+        pass
+    appid = _appid_from_manifest(game_dir)
+    if appid:
+        info(f"AppID {appid} из appmanifest Steam")
+        return appid
+    name = exe.stem if exe else game_dir.name
+    appid = _appid_from_store(name)
+    if appid:
+        info(f"AppID {appid} найден в Steam по имени «{name}»")
+        return appid
+    warn("AppID не определён автоматически — использую 480 (Spacewar)")
+    hint("Точный AppID можно вписать в steam_appid.txt рядом с .exe")
+    return "480"
+
+
+def install_for_exe(exe_path, appid=None):
+    """Ставит Goldberg рядом с .exe: DLL + бэкап оригиналов + steam_appid.txt.
+
+    Возвращает число скопированных DLL (0 — если Goldberg не скачался).
+    Полностью автоматически: ничего вручную скачивать не нужно.
+    """
+    exe = Path(exe_path)
+    game = exe.parent
+    dlls = download_goldberg()
+    if not dlls:
+        return 0
+    if appid is None:
+        appid = detect_appid(game, exe)
+    copied = 0
+    for name, src in sorted(dlls.items()):
+        dest = game / name
+        backup = game / (name + ".steam_orig")
+        try:
+            if dest.exists() and not backup.exists():
+                dest.rename(backup)
+                info(f"Оригинал {name} сохранён как {backup.name}")
+            shutil.copy2(src, dest)
+            copied += 1
+        except OSError as e:
+            warn(f"Не скопировать {name}: {e}")
+    try:
+        (game / "steam_appid.txt").write_text(appid + "\n", encoding="utf-8")
+        ss = game / "steam_settings"
+        ss.mkdir(parents=True, exist_ok=True)
+        (ss / "steam_appid.txt").write_text(appid + "\n", encoding="utf-8")
+        (ss / "configs.main.ini").write_text(
+            f"[general]\nappid={appid}\noffline=1\n", encoding="utf-8")
+    except OSError as e:
+        debug.dbg_exc(e, "goldberg/appid")
+    return copied

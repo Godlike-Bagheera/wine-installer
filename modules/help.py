@@ -49,7 +49,7 @@ COMMAND_HELP = {
     "settings": "Показать/изменить настройки: quiet, gamemode, HUD, gamescope, срок логов",
     "shaders": "Установить шейдер-пак: каталог или shaders <URL> (.zip в shaderpacks)",
     "smooth": "Плавность всех игр: esync/fsync, кэш шейдеров, треддинг GPU; fix — DXVK",
-    "steamfix": "Подложить игре steam_api.dll из префикса + steam_appid.txt (запуск без Steam)",
+    "steamfix": "Авто-скачать Goldberg и подложить steam_api.dll + appid — запуск без Steam",
     "stopgame": "Остановить фоновую игру по имени или все сразу: stopgame <имя|all>",
     "torrent": "Торрент-клиент: нативный qBittorrent; torrent utorrent — uTorrent через Wine",
     "update": "Перекачать и переустановить Wine и DXVK — свежие версии",
