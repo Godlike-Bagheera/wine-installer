@@ -97,6 +97,8 @@ def cmd_settings(args=""):
         print(f"  DXVK HUD:        {flag('use_dxvk_hud')}")
         print(f"  MangoHud:        {flag('use_mangohud')}")
         print(f"  Gamescope:       {flag('use_gamescope')}")
+        print(f"  Gamescope FSR:   {flag('use_gamescope_fsr')}")
+        print(f"  DXVK GPLasync:   {flag('use_dxvk_gplasync')}  {DIM}(async-шейдеры, возможны артефакты){RESET}")
         print(f"  Озвучка (TTS):   {flag('use_tts_notify')}")
         print(f"  Префикс на игру: {flag('use_per_game_prefix')}")
         print(f"  Хранить логи:    {s.get('log_keep_days', 30)} дн.")
@@ -105,7 +107,7 @@ def cmd_settings(args=""):
         print(f"  Debug лог:       {DIM}{DEBUG_LOG}{RESET}")
         print()
         hint("settings <ключ> on|off; ключи: quiet gamemode debug dxvkhud "
-             "mangohud gamescope tts pergameprefix logdays")
+             "mangohud gamescope fsr gplasync tts pergameprefix logdays")
         hint("Пример: settings mangohud on   |   settings logdays 14")
         return
     parts = args.split()
@@ -135,6 +137,8 @@ def cmd_settings(args=""):
             "dxvkhud": "use_dxvk_hud", "hud": "use_dxvk_hud",
             "mangohud": "use_mangohud", "мангохад": "use_mangohud",
             "gamescope": "use_gamescope", "геймскоп": "use_gamescope",
+            "gplasync": "use_dxvk_gplasync", "dxvkasync": "use_dxvk_gplasync",
+            "fsr": "use_gamescope_fsr", "gamescopefsr": "use_gamescope_fsr",
             "tts": "use_tts_notify", "озвучка": "use_tts_notify",
             "pergameprefix": "use_per_game_prefix", "pergame": "use_per_game_prefix",
         }
@@ -145,6 +149,7 @@ def cmd_settings(args=""):
             names = {"quiet_mode": "Тихий режим", "use_gamemode": "GameMode",
                      "use_dxvk_hud": "DXVK HUD", "use_mangohud": "MangoHud",
                      "use_gamescope": "Gamescope", "use_tts_notify": "Озвучка",
+                     "use_dxvk_gplasync": "DXVK GPLasync", "use_gamescope_fsr": "Gamescope FSR",
                      "use_per_game_prefix": "Префикс на игру"}
             ok(f"{names[bool_keys[low]]} {'вкл' if value_on else 'выкл'}")
             return
