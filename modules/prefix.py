@@ -71,26 +71,104 @@ def vulkan_ok():
     return result
 
 
-def vulkan_api_version():
-    """Максимальная версия Vulkan API из vulkaninfo --summary: (major, minor).
+def _nvidia_version_sources():
+    """Тексты /proc/driver/nvidia/version и /sys/module/nvidia/version."""
+    for p in ("/proc/driver/nvidia/version", "/sys/module/nvidia/version"):
+        try:
+            yield Path(p).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
 
-    None — версия неизвестна (нет vulkaninfo/не распарсилась). Кэш общий
-    с vulkan_ok() (один вызов vulkaninfo на сессию)."""
+
+def nvidia_driver_version():
+    """Версия проприетарного драйвера NVIDIA (строка) или None.
+
+    Источник — реальный драйвер ядра: /proc/driver/nvidia/version (NVRM),
+    затем /sys/module/nvidia/version. nouveau этих файлов не имеет."""
+    for text in _nvidia_version_sources():
+        m = re.search(r"Kernel Module\s+(\d+(?:\.\d+)+)", text)
+        if m:
+            return m.group(1)
+        t = text.strip()
+        if re.fullmatch(r"\d+(?:\.\d+)+", t):
+            return t
+    return None
+
+
+def vulkan_api_from_driver(driver_ver):
+    """Оценка Vulkan API по версии драйвера NVIDIA (когда vulkaninfo нет).
+
+    470.xx → 1.2 (DXVK legacy 1.10.3); 510+ → 1.3 (DXVK 2.x). Совсем старые
+    ветки оцениваем консервативно. None — не NVIDIA / не распарсилось."""
+    if not driver_ver:
+        return None
+    m = re.match(r"(\d+)", str(driver_ver))
+    if not m:
+        return None
+    major = int(m.group(1))
+    if major >= 510:
+        return (1, 3)
+    if major >= 450:
+        return (1, 2)
+    if major >= 390:
+        return (1, 1)
+    return None
+
+
+def vulkan_confirmed():
+    """Vulkan реально подтверждён (vulkaninfo показал устройства)?"""
+    out = getattr(vulkan_ok, "_summary", None) or ""
+    return bool(vulkan_ok() and "deviceName" in out)
+
+
+def vulkan_api_version():
+    """Максимальная версия Vulkan API: (major, minor) или None.
+
+    Сначала vulkaninfo --summary; если утилиты нет (школьный ПК без
+    vulkan-tools) — оцениваем по версии драйвера NVIDIA, чтобы не ставить
+    DXVK 2.x вслепую на Vulkan 1.2. Кэш общий с vulkan_ok()."""
     vulkan_ok()  # прогревает кэш и _summary
     out = getattr(vulkan_ok, "_summary", None)
-    if not out:
+    if out:
+        vers = re.findall(r"apiVersion\s*=\s*(\d+)\.(\d+)", out)
+        if vers:
+            return max((int(a), int(b)) for a, b in vers)
+    return vulkan_api_from_driver(nvidia_driver_version())
+
+
+def dxvk_legacy_override():
+    """Ручной выбор ветки DXVK: env WI_DXVK_LEGACY или настройка dxvk_legacy.
+
+    True — legacy 1.10.3, False — modern 2.x, None — авто (по Vulkan)."""
+    env = os.environ.get("WI_DXVK_LEGACY", "").strip().lower()
+    if env in ("1", "true", "yes", "on", "да", "legacy"):
+        return True
+    if env in ("0", "false", "no", "off", "нет", "modern"):
+        return False
+    try:
+        from modules.settings import load_settings
+        val = load_settings().get("dxvk_legacy", "auto")
+    except Exception:
         return None
-    vers = re.findall(r"apiVersion\s*=\s*(\d+)\.(\d+)", out)
-    if not vers:
-        return None
-    return max((int(a), int(b)) for a, b in vers)
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, str):
+        v = val.strip().lower()
+        if v in ("1", "true", "yes", "on", "да", "legacy"):
+            return True
+        if v in ("0", "false", "no", "off", "нет", "modern"):
+            return False
+    return None
 
 
 def dxvk_legacy_needed():
-    """Vulkan 1.1/1.2 → DXVK 2.x не заведётся, нужен 1.10.3 (Vulkan 1.1).
+    """Нужна ли legacy-ветка DXVK 1.10.3 (Vulkan 1.1/1.2).
 
-    Vulkan 1.0 — НЕ legacy: DXVK 1.10.3 требует Vulkan 1.1, на 1.0 не
-    работает ни одна ветка DXVK (игра идёт через wined3d/OpenGL)."""
+    Ручной override (env/настройка) важнее автоопределения. Vulkan 1.0 —
+    НЕ legacy: на 1.0 не работает ни одна ветка DXVK (wined3d/OpenGL)."""
+    ov = dxvk_legacy_override()
+    if ov is not None:
+        return ov
     v = vulkan_api_version()
     return v is not None and (1, 1) <= v < (1, 3)
 
