@@ -76,10 +76,15 @@ def find_gamescope():
 
 
 def build_wrapper(base_cmd, fsr=False, sharpness=5):
-    """Флаги gamescope: FSR-апскейл 720p->1080p при fsr, иначе просто 1080p."""
+    """Флаги gamescope: FSR-апскейл 720p->1080p при fsr, иначе просто 1080p.
+
+    FSR включается фильтром -F fsr (gamescope: -F/--filter). Флага -U в
+    gamescope НЕТ (проверено по src/main.cpp) — не используем, иначе
+    gamescope падает с invalid option и игра не стартует.
+    """
     if fsr:
         flags = ["-w", "1280", "-h", "720", "-W", "1920", "-H", "1080",
-                 "-F", "fsr", "-U", "fsr", "--sharpness", str(sharpness), "-f"]
+                 "-F", "fsr", "--sharpness", str(sharpness), "-f"]
     else:
         flags = ["-W", "1920", "-H", "1080", "-f"]
     return flags + ["--"] + list(base_cmd)

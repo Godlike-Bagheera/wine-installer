@@ -30,7 +30,7 @@ exe = tmp / "game.exe"; exe.write_bytes(b"MZ fake")
 print("== 1. build_wrapper FSR ==")
 w = gs.build_wrapper(["wine", "game.exe"], fsr=True, sharpness=5)
 check("FSR фильтр -F fsr", "-F" in w and "fsr" in w)
-check("FSR апскейлер -U fsr", "-U" in w)
+check("FSR фильтр -F fsr (без несуществующего -U)", "-F" in w and "fsr" in w and "-U" not in w)
 check("--sharpness", "--sharpness" in w and "5" in w)
 check("рендер ниже родного (-w 1280 -h 720)", "-w" in w and "1280" in w and "720" in w)
 check("вывод 1080p (-W 1920 -H 1080)", "-W" in w and "1920" in w)
@@ -45,7 +45,7 @@ state.USE_GAMESCOPE_FSR = True
 with mock.patch.object(gs, "find_gamescope", return_value="/usr/bin/gamescope"):
     cmd = launcher._build_cmd(exe, use_gm=False)
 check("gamescope первым", cmd[0] == "/usr/bin/gamescope")
-check("FSR-флаги при включении", "-F" in cmd and "fsr" in cmd and "-U" in cmd)
+check("FSR-флаги при включении", "-F" in cmd and "fsr" in cmd and "-U" not in cmd)
 state.USE_GAMESCOPE_FSR = False
 with mock.patch.object(gs, "find_gamescope", return_value="/usr/bin/gamescope"):
     cmd2 = launcher._build_cmd(exe, use_gm=False)
