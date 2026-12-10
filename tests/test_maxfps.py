@@ -1,10 +1,8 @@
 """Тесты для команды maxfps: регистрация, поведение on/off, консистентность реестров."""
 import os
 import sys
-import shutil
 import tempfile
 import unittest
-from unittest.mock import patch
 from pathlib import Path
 
 # Изолированное окружение

@@ -166,7 +166,10 @@ def cmd_maxfps(arg=""):
     off = (arg or "").strip().lower() in ("off", "выкл", "0", "balanced")
     s["use_gamescope"] = True
     s["use_gamescope_fsr"] = True
-    s["use_gamemode"] = shutil.which("gamemoderun") is not None
+    # GameMode: как в cmd_fps/gamemode — проверяем и бинарь, и libgamemodeauto,
+    # иначе настройка «вкл» врала бы на системе без библиотеки.
+    gm_on = gamemode_available()
+    s["use_gamemode"] = gm_on
     if off:
         s["use_dxvk_gplasync"] = False
         s["use_mangohud"] = True
@@ -175,13 +178,25 @@ def cmd_maxfps(arg=""):
         s["use_mangohud"] = False
     save_settings(s)
     apply_settings()
+    gm_txt = "+gamemode" if gm_on else ""
     if off:
-        ok("Профиль «ровные 60»: gamescope+FSR+gamemode, MangoHud fps_limit=60")
+        # «Ровные 60» сразу: тот же конфиг, что пишет hud on (идемпотентно).
+        from modules.mangohud import ensure_config, detect_mangohud, admin_hint
+        ensure_config()
+        ok(f"Профиль «ровные 60»: gamescope+FSR{gm_txt}, MangoHud fps_limit=60")
+        if not detect_mangohud():
+            hint(admin_hint())
         hint("Максимум FPS: maxfps")
     else:
-        ok("МАКСИМУМ FPS: gamescope+FSR(720p->1080p)+gamemode+gplasync, лимит 60 снят")
+        ok(f"МАКСИМУМ FPS: gamescope+FSR(720p->1080p){gm_txt}+gplasync, лимит 60 снят")
         warn("gplasync может давать артефакты шейдеров; оверлей MangoHud выключен")
         hint("Обратно на ровные 60: maxfps off")
+    if not gm_on:
+        hint("GameMode недоступен — пропускаю; пакет gamemode или "
+             "flatpak com.feralinteractive.GameMode")
+    from modules.gamescope import find_gamescope
+    if not find_gamescope():
+        hint("gamescope: portable AppImage скачается при первом запуске игры (без root)")
     return True
 
 

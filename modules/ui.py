@@ -274,6 +274,11 @@ def _cmd_hud(a=""):
     cmd_hud(a)
 
 
+def _cmd_maxfps(a=""):
+    from modules.commands_extra import cmd_maxfps
+    cmd_maxfps(a)
+
+
 # Команды с аргументом: ключ в начале строки, хвост — аргумент handler'у.
 # Обёртки (_cmd_*) нужны, чтобы monkeypatch в тестах (ui.cmd_stopgame = ...)
 # продолжал работать: ссылка берётся в момент вызова, а не в момент импорта.
@@ -296,11 +301,6 @@ ARGS_COMMANDS = {
 # Выход из REPL
 EXIT_COMMANDS = ("exit", "quit", "q", "выход")
 
-
-
-def _cmd_maxfps(a=""):
-    from modules.commands_extra import cmd_maxfps
-    cmd_maxfps(a)
 
 def resolve_command(low):
     """(handler, arg) по нормализованной строке ввода или (None, None)."""
