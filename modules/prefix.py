@@ -10,7 +10,7 @@ from modules import debug, state
 from modules.colors import ok, info, err, BOLD, RESET
 from modules.config import (
     WINE_PREFIX, WINE_BIN, DXVK_DIR, DXVK_OVERRIDES,
-    PREFIXES_DIR, HOME, DEFAULT_PREFIX,
+    PREFIXES_DIR, HOME, DEFAULT_PREFIX, VKD3D_DIR, VKD3D_OVERRIDES,
 )
 
 
@@ -35,7 +35,10 @@ def get_wine_env(use_dxvk=True, exe_path=None):
     env = os.environ.copy()
     env["WINEPREFIX"] = str(prefix)
     if use_dxvk and DXVK_DIR.exists() and vulkan_ok():
-        env["WINEDLLOVERRIDES"] = DXVK_OVERRIDES
+        ov = DXVK_OVERRIDES
+        if VKD3D_DIR.exists():
+            ov = ov + ";" + VKD3D_OVERRIDES
+        env["WINEDLLOVERRIDES"] = ov
     if state.USE_DXVK_HUD:
         env["DXVK_HUD"] = "fps,frametimes,gpuload,devinfo"
     if state.USE_MANGOHUD:

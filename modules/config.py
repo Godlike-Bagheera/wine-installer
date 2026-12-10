@@ -217,6 +217,9 @@ MIN_WINETRICKS_SIZE = 100 * 1024
 MIN_ARIA2C_SIZE = 500 * 1024
 
 DXVK_OVERRIDES = "d3d11,dxgi,d3d9,d3d10core=n,b"
+# D3D12/D3D12Core — VKD3D-Proton (native). Добавляется к DXVK-оверрайдам,
+# когда VKD3D установлен; для не-D3D12 игр безвредно.
+VKD3D_OVERRIDES = "d3d12,d3d12core=n,b"
 
 USE_PER_GAME_PREFIX = False
 USE_DXVK_HUD = False

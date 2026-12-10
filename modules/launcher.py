@@ -574,6 +574,22 @@ def launch(path, engine=None):
     prefix = get_wine_env(exe_path=path)["WINEPREFIX"]
     if not dxvk_off and DXVK_DIR.exists() and (Path(prefix) / "drive_c" / "windows" / "system32").exists():
         install_dxvk_to_wine(exe_path=path)
+    # D3D12: авто-определение по импортам .exe -> VKD3D-Proton.
+    # Fallback (парсинг не удался) — ставим и DXVK, и VKD3D (безопасно).
+    try:
+        from modules import d3d_detect
+        from modules.config import VKD3D_DIR
+        from modules.wine import install_vkd3d_to_wine, download_vkd3d
+        pe = d3d_detect.detect(path)
+        want_vkd3d = d3d_detect.needs_vkd3d(pe["imports"]) or not pe["ok"]
+        s32 = Path(prefix) / "drive_c" / "windows" / "system32"
+        if want_vkd3d and s32.exists():
+            if not VKD3D_DIR.exists():
+                download_vkd3d(silent=True)
+            if VKD3D_DIR.exists():
+                install_vkd3d_to_wine(exe_path=path)
+    except Exception as e:
+        debug.dbg_exc(e, "launch/vkd3d-detect")
     if dxvk_off:
         info("DXVK отключён для этой игры (автофикс: нет Vulkan)")
     if wine_alt:

@@ -56,3 +56,4 @@ jobs:
           python tests/test_torrent.py
           python tests/test_autofix_modules.py
           python tests/test_vkd3d.py
+          python tests/test_d3d_detect.py
