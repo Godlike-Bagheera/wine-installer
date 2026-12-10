@@ -20,7 +20,6 @@ COMMAND_HELP = {
     "dxvk": "Переустановить DXVK (DirectX→Vulkan) — ускоряет графику Windows-игр",
     "exit": "Выйти из лаунчера и остановить все фоновые игры",
     "export": "Упаковать историю и настройки в tar.gz для переноса на другой ПК",
-    "fps": "Одна кнопка максимума FPS: диагностика, DXVK, GameMode, HUD fps, лимит файлов",
     "fo": "Fabulously Optimized под скачанную версию Minecraft (Fabric) — быстрый путь",
     "fo-autofix": "Починить .minecraft: битые профили/версии, пустые моды, докачать client.jar",
     "fonts": "Установить corefonts через winetricks — лечит отсутствующий/битый текст в играх",
@@ -110,7 +109,7 @@ ALIASES = {
     "ярлык": "desktop",
     "скачать": "download",
     "плавно": "smooth",
-    "фпс": "fps",
+    "fps": "maxfps", "фпс": "maxfps",
     "торрент": "torrent",
     "quit": "exit", "q": "exit", "выход": "exit",
 }

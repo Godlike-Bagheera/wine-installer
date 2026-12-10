@@ -41,6 +41,8 @@ class TestMaxfpsCommand(unittest.TestCase):
         self.assertIn("turbo", ARGS_COMMANDS)
         self.assertIn("макс", ARGS_COMMANDS)
         self.assertIn("максимум", ARGS_COMMANDS)
+        self.assertIn("fps", ARGS_COMMANDS)
+        self.assertIn("фпс", ARGS_COMMANDS)
 
     def test_help_description_length(self):
         """Описание maxfps в COMMAND_HELP должно быть <= 90 символов."""
@@ -53,6 +55,16 @@ class TestMaxfpsCommand(unittest.TestCase):
         self.assertEqual(ALIASES["turbo"], "maxfps")
         self.assertEqual(ALIASES["макс"], "maxfps")
         self.assertEqual(ALIASES["максимум"], "maxfps")
+        self.assertEqual(ALIASES["fps"], "maxfps")
+        self.assertEqual(ALIASES["фпс"], "maxfps")
+
+    def test_fps_alias_resolves_with_arg(self):
+        """fps/фпс — синонимы maxfps: аргумент fsr доходит до обработчика."""
+        from modules.ui import resolve_command
+        for inp in ("fps", "фпс", "fps fsr", "фпс fsr"):
+            h, a = resolve_command(inp)
+            self.assertIs(h, ARGS_COMMANDS["maxfps"], inp)
+            self.assertEqual(a, "fsr" if "fsr" in inp else "", inp)
 
     def test_maxfps_on_profile(self):
         """maxfps: gamescope+gplasync, без FSR, mangohud выкл, бэкап сохранён."""

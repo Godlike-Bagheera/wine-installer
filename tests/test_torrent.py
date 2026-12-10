@@ -17,7 +17,7 @@ from modules import help as help_mod  # noqa: E402
 from modules import wine as wine_mod  # noqa: E402
 from modules import gamemode as gm  # noqa: E402
 from modules import settings as settings_mod  # noqa: E402
-from modules.ui import COMMAND_REGISTRY, ARGS_COMMANDS, resolve_command  # noqa: E402
+from modules.ui import ARGS_COMMANDS, resolve_command  # noqa: E402
 from modules.config import EXPECTED_COMMANDS  # noqa: E402
 
 
@@ -38,19 +38,20 @@ tmp = Path(tempfile.mkdtemp())
 # ── регистрация команд и справка ──
 check("torrent зарегистрирован в ARGS_COMMANDS", "torrent" in ARGS_COMMANDS)
 check("синоним «торрент» зарегистрирован", "торрент" in ARGS_COMMANDS)
-check("fps зарегистрирован в COMMAND_REGISTRY", "fps" in COMMAND_REGISTRY)
-check("синоним «фпс» зарегистрирован", "фпс" in COMMAND_REGISTRY)
-check("fps и torrent в EXPECTED_COMMANDS",
-      "fps" in EXPECTED_COMMANDS and "torrent" in EXPECTED_COMMANDS)
-check("описания fps/torrent в справке есть",
-      bool(help_mod.COMMAND_HELP.get("fps")) and bool(help_mod.COMMAND_HELP.get("torrent")))
+check("fps зарегистрирован в ARGS_COMMANDS (синоним maxfps)", "fps" in ARGS_COMMANDS)
+check("синоним «фпс» зарегистрирован", "фпс" in ARGS_COMMANDS)
+check("maxfps и torrent в EXPECTED_COMMANDS",
+      "maxfps" in EXPECTED_COMMANDS and "torrent" in EXPECTED_COMMANDS)
+check("описания maxfps/torrent в справке есть",
+      bool(help_mod.COMMAND_HELP.get("maxfps")) and bool(help_mod.COMMAND_HELP.get("torrent")))
 check("синонимы ведут на канонические команды",
-      help_mod.ALIASES.get("фпс") == "fps" and help_mod.ALIASES.get("торрент") == "torrent")
+      help_mod.ALIASES.get("фпс") == "maxfps" and help_mod.ALIASES.get("торрент") == "torrent")
 h1, a1 = resolve_command("torrent")
 h2, a2 = resolve_command("торрент utorrent")
 check("resolve_command: torrent/торрент → один handler", h1 is h2 and a1 == "" and a2 == "utorrent")
-h3, _ = resolve_command("фпс")
-check("resolve_command: фпс → handler fps", h3 is not None and h3 is COMMAND_REGISTRY["фпс"])
+h3, a3 = resolve_command("фпс")
+check("resolve_command: фпс → handler maxfps",
+      h3 is not None and h3 is ARGS_COMMANDS["maxfps"] and a3 == "")
 
 # ── поиск нативного qBittorrent ──
 torrent.TORRENT_DIR = tmp / "torrent"

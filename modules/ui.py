@@ -41,7 +41,7 @@ from modules.worlds import cmd_save_worlds, cmd_load_worlds, cmd_worlds_menu
 from modules.shaders import cmd_shaders
 from modules import gamestate
 from modules.mcdoctor import cmd_mc_doctor
-from modules.smooth import cmd_smooth, cmd_game_doctor, cmd_fps
+from modules.smooth import cmd_smooth, cmd_game_doctor
 from modules.netcheck import cmd_netcheck
 from modules import autofix
 from modules import torrent as torrent_mod
@@ -153,7 +153,6 @@ COMMAND_REGISTRY = {
     "автофикс": lambda a="": _cmd_autofix(),
     "mc-doctor": lambda a="": cmd_mc_doctor(), "mcdoctor": lambda a="": cmd_mc_doctor(),
     "game-doctor": lambda a="": cmd_game_doctor(), "доктор": lambda a="": cmd_game_doctor(),
-    "fps": lambda a="": cmd_fps(), "фпс": lambda a="": cmd_fps(),
     "autofix": lambda a="": _cmd_autofix(), "автофиксигр": lambda a="": _cmd_autofix(),
     "selfupdate": lambda a="": cmd_selfupdate(), "самообновление": lambda a="": cmd_selfupdate(),
     "netcheck": lambda a="": cmd_netcheck(), "сеть": lambda a="": cmd_netcheck(),
@@ -296,6 +295,7 @@ ARGS_COMMANDS = {
     "torrent": _cmd_torrent, "торрент": _cmd_torrent,
     "hud": _cmd_hud, "mangohud": _cmd_hud,
     "maxfps": _cmd_maxfps, "turbo": _cmd_maxfps, "макс": _cmd_maxfps, "максимум": _cmd_maxfps,
+    "fps": _cmd_maxfps, "фпс": _cmd_maxfps,
 }
 
 # Выход из REPL

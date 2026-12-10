@@ -41,7 +41,7 @@ bash install.sh
 - 🌡  Температура GPU (`gpu-temp`) — nvidia-smi или sensors
 - 🆓 Каталог бесплатных игр (`freegames`)
 - 🩺 Автопочинка сборки Fabulously Optimized (`fo-autofix`)
-- 🔥 Одна кнопка максимума FPS (`fps` / `фпс`): DXVK + GameMode + HUD + лимиты
+- 🔥 Одна кнопка максимума FPS (`maxfps` / `fps` / `фпс`): GameMode + gplasync + gamescope; повтор — выкл; `maxfps fsr` — +FSR
 - 🧲 Торрент-клиент (`torrent`): нативный qBittorrent, опционально uTorrent 2.2.1
 
 ## Команды
@@ -54,9 +54,11 @@ bash install.sh
 
 1. `selfupdate` — обновить сам лаунчер (свежие фиксы и зеркала).
 2. `game-doctor` — диагностика: что мешает плавности (драйвер, Vulkan, DXVK).
-3. `fps` (синоним `фпс`) — одна кнопка: диагностика, установка/обновление DXVK
-   под твою версию Vulkan, включение GameMode (если доступен), DXVK HUD (fps),
-   подъём лимита файлов. Все шаги идемпотентны — команду можно повторять.
+3. `maxfps` (синонимы `fps` / `фпс` / `turbo` / `макс`) — одна кнопка: GameMode,
+   gplasync (асинхронные шейдеры), gamescope, снятие лимита 60 FPS, лимит файлов.
+   Повтор той же команды — выключение с возвратом настроек как были.
+   `maxfps fsr` — то же + FSR-апскейл 720p→1080p. DXVK ставится/обновляется
+   при запуске игры автоматически; принудительная переустановка — `smooth fix`.
 4. Запускай игру как обычно — оптимизации применятся сами.
 
 Что даёт прирост:
@@ -75,11 +77,11 @@ bash install.sh
 Vulkan `llvmpipe` (рендер на CPU) сводят прирост к нулю. Нужен проприетарный
 драйвер NVIDIA (для AMD/Intel — Mesa с аппаратным Vulkan); его установка
 требует root: например `sudo ubuntu-drivers autoinstall` (Ubuntu) или пакет
-`nvidia-driver` своего дистрибутива. Без этого `fps` честно напишет, что мешает.
+`nvidia-driver` своего дистрибутива. Без этого `game-doctor` честно напишет, что мешает.
 
 **Minecraft — отдельный путь:** ускоряется через `prism` + `optpacks`
 (сборки на оптимизацию: Fabulously Optimized, Simply Optimized & Up to Date,
-Adrenaline — Sodium и другие моды), Wine для него не нужен. Команда `fps`
+Adrenaline — Sodium и другие моды), Wine для него не нужен. Команда `maxfps`
 оптимизирует именно Wine-игры.
 
 ## Торрент-клиент

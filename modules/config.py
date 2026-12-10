@@ -270,7 +270,7 @@ EXPECTED_COMMANDS = [
     "gamestatus", "stopgame", "waitgame", "games", "shaders",
     "fo-autofix", "mc-doctor", "autofix",
     "selfupdate", "cleanup", "mc-server", "netcheck",
-    "smooth", "game-doctor", "fps",
+    "smooth", "game-doctor",
     "torrent",
     "hud",
     "maxfps",
