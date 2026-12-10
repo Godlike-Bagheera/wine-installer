@@ -7,6 +7,7 @@ Self-contained (как test_fixes.py): fake HOME, фиктивные PE-DLL, с�
 """
 import inspect
 import io
+import json
 import lzma
 import os
 import shutil
@@ -188,6 +189,88 @@ g4.mkdir()
 with mock.patch.object(gb, "_appid_from_manifest", return_value=None), \
      mock.patch.object(gb, "_appid_from_store", return_value=None):
     check("detect_appid: фолбек 480", gb.detect_appid(g4) == "480")
+
+print("== 6b. detect_appid: репаки/переименованные exe — авто-AppID без сети ==")
+# Portal: exe переименован (Hdbfi.exe), AppID только в portal/gameinfo.txt
+portal = tmp / "Portal"
+(portal / "portal").mkdir(parents=True)
+pexe = portal / "Hdbfi.exe"
+pexe.write_bytes(b"MZ fake portal exe")
+(portal / "portal" / "gameinfo.txt").write_text(
+    '"GameInfo"\n{\n\tgame\t\t"Portal"\n\ttitle\t\t"Portal"\n'
+    '\tFileSystem\n\t{\n\t\tSteamAppId\t400\n\t}\n}\n', encoding="utf-8")
+with mock.patch.object(gb, "_appid_from_manifest", return_value=None), \
+     mock.patch.object(gb, "_appid_from_store", return_value=None):
+    check("Portal/Hdbfi.exe: SteamAppId 400 из gameinfo.txt, без сети",
+          gb.detect_appid(portal, pexe) == "400")
+    cache = fresh_cache()
+    with mock.patch.object(gb, "GOLDBERG_DIR", cache), \
+         mock.patch.object(gb, "release_url", return_value="https://github.com/x/emu-win-release.7z"), \
+         mock.patch.object(gb, "download_file", side_effect=serve_arc):
+        n = gb.install_for_exe(pexe)
+    check("Portal: install_for_exe сам записал 400 (ноль ручных действий)",
+          n >= 2 and (portal / "steam_appid.txt").read_text().strip() == "400")
+    check("Portal: configs.main.ini appid=400 + offline=1",
+          "appid=400" in (portal / "steam_settings" / "configs.main.ini").read_text()
+          and "offline=1" in (portal / "steam_settings" / "configs.main.ini").read_text())
+
+# репак: AppId в steam_emu.ini
+repack = tmp / "SomeRepack"
+repack.mkdir()
+(repack / "steam_emu.ini").write_text("[Steam]\nAppId=400\nLanguage=russian\n", encoding="utf-8")
+with mock.patch.object(gb, "_appid_from_manifest", return_value=None), \
+     mock.patch.object(gb, "_appid_from_store", return_value=None):
+    check("репак: AppId=400 из steam_emu.ini", gb.detect_appid(repack, repack / "game.exe") == "400")
+
+# steam_appid.txt в подкаталоге (не рядом с exe)
+sub = tmp / "SubDirGame"
+(sub / "bin").mkdir(parents=True)
+(sub / "bin" / "steam_appid.txt").write_text("620\n", encoding="utf-8")
+with mock.patch.object(gb, "_appid_from_manifest", return_value=None), \
+     mock.patch.object(gb, "_appid_from_store", return_value=None):
+    check("steam_appid.txt в подкаталоге найден", gb.detect_appid(sub) == "620")
+
+# поиск по имени ПАПКИ: конфигов нет, exe переименован
+byname = tmp / "byname" / "Portal"
+byname.mkdir(parents=True)
+bexe = byname / "Hdbfi.exe"
+bexe.write_bytes(b"MZ fake exe")
+
+
+def store_by_name(name):
+    return "400" if name.strip().lower() == "portal" else None
+
+
+with mock.patch.object(gb, "_appid_from_manifest", return_value=None), \
+     mock.patch.object(gb, "_appid_from_store", side_effect=store_by_name):
+    check("поиск по имени ПАПКИ Portal (exe Hdbfi) -> 400", gb.detect_appid(byname, bexe) == "400")
+
+# кандидаты имён: gameinfo game -> папка -> exe; мусор отфильтрован
+cands = gb._name_candidates(portal, pexe)
+check("_name_candidates: gameinfo game первым", cands and cands[0] == "Portal")
+junk = tmp / "games"
+junk.mkdir()
+check("_name_candidates: мусорная папка games отброшена", "games" not in gb._name_candidates(junk, junk / "Hdbfi.exe"))
+
+print("== 6c. _appid_from_store: точное совпадение имени ==")
+
+
+class FakeResp:
+    def __init__(self, payload):
+        self._b = json.dumps(payload).encode("utf-8")
+
+    def read(self, n=-1):
+        return self._b
+
+    def close(self):
+        pass
+
+
+items = {"items": [{"name": "Portal 2", "id": 620}, {"name": "Portal", "id": 400}]}
+with mock.patch.object(gb, "open_checked", return_value=FakeResp(items)):
+    check("exact-match: Portal -> 400, а не Portal 2 (620)", gb._appid_from_store("Portal") == "400")
+with mock.patch.object(gb, "open_checked", return_value=FakeResp({"items": []})):
+    check("пустая выдача Store -> None", gb._appid_from_store("Hdbfi") is None)
 
 print("== 7. GitLab-фолбек: GitHub недоступен -> zip с GitLab ==")
 zbuf = io.BytesIO()

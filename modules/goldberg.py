@@ -11,6 +11,7 @@
 """
 import io
 import json
+import os
 import re
 import shutil
 import struct
@@ -238,8 +239,146 @@ def _appid_from_manifest(game_dir):
     return None
 
 
+# ── авто-AppID: обход дерева игры (репаки, переименованные exe/папки) ──
+_APPID_MAX_DEPTH = 4            # максимальная глубина обхода подкаталогов
+_APPID_MAX_FILES = 4000         # лимит просмотренных файлов (защита от гигантских деревьев)
+_APPID_READ_LIMIT = 256 * 1024  # сколько байт читать из файла-кандидата
+# ini репак-эмуляторов (ищутся в любом подкаталоге); плюс любые *.ini у корня игры
+_REPACK_INIS = {
+    "steam_emu.ini", "steam_api.ini", "valve.ini", "codex.ini", "rune.ini",
+    "goldbergsteamemu.ini", "smartsteamemu.ini", "lumaemu.ini", "cream_api.ini",
+    "ali213.ini", "3dmgame.ini", "skidrow.ini", "reloaded.ini", "plaza.ini",
+    "tenoke.ini", "flt.ini", "online-fix.ini",
+}
+# мусорные имена папок/exe — искать их в Steam бессмысленно
+_JUNK_NAMES = {
+    "games", "game", "игры", "игра", "downloads", "download", "загрузки", "загрузка",
+    "desktop", "рабочий стол", "program files", "program files (x86)", "steamapps",
+    "common", "new folder", "новая папка", "temp", "tmp", "test", "redist",
+    "_commonredist", "directx", "vcredist",
+}
+
+
+def _clean_appid(raw):
+    """Валидный Steam AppID: цифры, > 0, влезает в int32; иначе None."""
+    t = (raw or "").strip()
+    if t.isdigit() and 0 < int(t) <= 2147483647:
+        return str(int(t))
+    return None
+
+
+def _read_text_limited(p, limit=_APPID_READ_LIMIT):
+    try:
+        with open(p, "rb") as f:
+            return f.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _walk_game_files(game_dir, max_depth=_APPID_MAX_DEPTH, max_files=_APPID_MAX_FILES):
+    """Файлы дерева игры с ограничением глубины и количества (без symlink-циклов)."""
+    base = Path(game_dir)
+    seen = 0
+    for root, dirs, files in os.walk(base):
+        depth = len(Path(root).relative_to(base).parts)
+        if depth >= max_depth:
+            dirs[:] = []
+        dirs.sort()
+        for fn in sorted(files):
+            seen += 1
+            if seen > max_files:
+                return
+            yield Path(root) / fn, depth
+
+
+def _appid_from_game_tree(game_dir):
+    """AppID из конфигов в дереве игры: gameinfo.txt → ini репаков →
+    steam_appid.txt в любом подкаталоге → appmanifest_*.acf. Первый валидный."""
+    base = Path(game_dir)
+    gameinfo, inis, appids, acfs = [], [], [], []
+    for p, depth in _walk_game_files(base):
+        low = p.name.lower()
+        if low == "gameinfo.txt":
+            gameinfo.append(p)
+        elif low == "steam_appid.txt":
+            appids.append(p)
+        elif low.startswith("appmanifest_") and low.endswith(".acf"):
+            acfs.append(p)
+        elif low.endswith(".ini") and (depth == 0 or low in _REPACK_INIS):
+            inis.append(p)
+    for p in gameinfo:
+        txt = _read_text_limited(p)
+        m = (re.search(r"SteamAppId\s+(\d+)", txt, re.I)
+             or re.search(r"\bAppId\s+(\d+)", txt, re.I))
+        aid = _clean_appid(m.group(1)) if m else None
+        if aid:
+            info(f"AppID {aid} из {p.relative_to(base)} (gameinfo)")
+            return aid
+    for p in inis:
+        m = re.search(r"(?im)^\s*app\s*id\s*=\s*(\d+)", _read_text_limited(p))
+        aid = _clean_appid(m.group(1)) if m else None
+        if aid:
+            info(f"AppID {aid} из {p.relative_to(base)} (ini репака)")
+            return aid
+    for p in appids:
+        aid = _clean_appid(_read_text_limited(p, 64))
+        if aid:
+            info(f"AppID {aid} из {p.relative_to(base)}")
+            return aid
+    for p in acfs:
+        m = re.search(r'"appid"\s+"(\d+)"', _read_text_limited(p), re.I)
+        aid = _clean_appid(m.group(1)) if m else None
+        if aid:
+            info(f"AppID {aid} из {p.relative_to(base)} (appmanifest)")
+            return aid
+    return None
+
+
+def _name_variants(name):
+    """Имя как есть + очищенный вариант (без тегов (RePack)/[FitGirl], _ и .)."""
+    name = (name or "").strip()
+    if not name:
+        return []
+    out = [name]
+    cleaned = re.sub(r"[\[\(][^\]\)]*[\]\)]", " ", name)
+    cleaned = re.sub(r"[._]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—")
+    if cleaned and cleaned != name:
+        out.append(cleaned)
+    return out
+
+
+def _name_candidates(game_dir, exe=None):
+    """Имена-кандидаты для Steam Store: game из gameinfo.txt → имя папки → exe.stem.
+
+    Мусорные папки (games, downloads, steamapps…) отбрасываются, дубликаты убираются.
+    """
+    game_dir = Path(game_dir)
+    names = []
+    for p, _depth in _walk_game_files(game_dir):
+        if p.name.lower() == "gameinfo.txt":
+            m = re.search(r'(?im)^\s*"?game"?\s+"([^"]+)"', _read_text_limited(p))
+            if m:
+                names.append(m.group(1))
+            break
+    names.append(game_dir.name)
+    if exe is not None:
+        names.append(Path(exe).stem)
+    out, seen = [], set()
+    for nm in names:
+        for cand in _name_variants(nm):
+            key = cand.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            if len(cand) < 3 or key in _JUNK_NAMES:
+                continue
+            out.append(cand)
+    return out[:5]
+
+
 def _appid_from_store(name):
-    """Поиск AppID в Steam Store по имени игры (best-effort, без блокировки)."""
+    """Поиск AppID в Steam Store: точное совпадение имени → ближайшее → первое."""
     try:
         q = urllib.parse.quote(name)
         url = f"https://store.steampowered.com/api/storesearch/?term={q}&l=russian&cc=RU"
@@ -249,16 +388,26 @@ def _appid_from_store(name):
             data = json.loads(r.read(2 * 1024 * 1024).decode("utf-8", "replace"))
         finally:
             r.close()
-        items = data.get("items") or []
-        if items and items[0].get("id"):
-            return str(items[0]["id"])
+        items = [it for it in (data.get("items") or []) if it.get("id")]
+        if not items:
+            return None
+        want = name.strip().lower()
+        for it in items:                      # точное совпадение: Portal → 400, не Portal 2
+            if str(it.get("name", "")).strip().lower() == want:
+                return str(it["id"])
+        for it in items:                      # ближайшее: имя начинается с запроса
+            if str(it.get("name", "")).strip().lower().startswith(want):
+                return str(it["id"])
+        return str(items[0]["id"])
     except Exception as e:
         debug.dbg_exc(e, "goldberg/store_search")
     return None
 
 
 def detect_appid(game_dir, exe=None):
-    """Авто-определение AppID: файлы игры → appmanifest Steam → поиск в Steam → 480."""
+    """Авто-определение AppID без ручных файлов: явные файлы игры → конфиги в
+    дереве игры (gameinfo/ini репаков/steam_appid.txt/acf) → appmanifest Steam →
+    поиск в Steam по имени игры/папки → 480 (только если ничего не найдено)."""
     game_dir = Path(game_dir)
     for p in (game_dir / "steam_appid.txt", game_dir / "steam_settings" / "steam_appid.txt"):
         try:
@@ -276,15 +425,18 @@ def detect_appid(game_dir, exe=None):
             return m.group(1)
     except OSError:
         pass
+    appid = _appid_from_game_tree(game_dir)
+    if appid:
+        return appid
     appid = _appid_from_manifest(game_dir)
     if appid:
         info(f"AppID {appid} из appmanifest Steam")
         return appid
-    name = exe.stem if exe else game_dir.name
-    appid = _appid_from_store(name)
-    if appid:
-        info(f"AppID {appid} найден в Steam по имени «{name}»")
-        return appid
+    for name in _name_candidates(game_dir, exe):
+        appid = _appid_from_store(name)
+        if appid:
+            info(f"AppID {appid} найден в Steam по имени «{name}»")
+            return appid
     warn("AppID не определён автоматически — использую 480 (Spacewar)")
     hint("Точный AppID можно вписать в steam_appid.txt рядом с .exe")
     return "480"
