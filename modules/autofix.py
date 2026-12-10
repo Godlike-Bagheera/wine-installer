@@ -30,6 +30,7 @@ RULES = [
     (re.compile(r"riched20\.dll", re.I),                        ("verbs", ["riched20"])),
     (re.compile(r"vkCreateInstance|no suitable vulkan|dxvk fail|failed to create.*vulkan|vulkan.*not.*supported", re.I), ("dxvk_off",)),
     (re.compile(r"unhandled page fault|page fault on (read|write)", re.I), ("wine_alt",)),
+    (re.compile(r"esync.*fail|fsync.*fail|futex_waitv.*fail|fsync: .*error|esync: .*error", re.I), ("sync_off",)),
 ]
 
 _retried = set()
@@ -61,7 +62,7 @@ def get_fixes(exe_path):
 
 def plan_from_log(log_path):
     """План фиксов по тексту лога: {verbs:[...], dxvk_off, wine_alt}."""
-    plan = {"verbs": [], "dxvk_off": False, "wine_alt": False}
+    plan = {"verbs": [], "dxvk_off": False, "wine_alt": False, "sync_off": False}
     try:
         p = Path(log_path)
         if not p.exists():
@@ -81,11 +82,14 @@ def plan_from_log(log_path):
             plan["dxvk_off"] = True
         elif action[0] == "wine_alt":
             plan["wine_alt"] = True
+        elif action[0] == "sync_off":
+            plan["sync_off"] = True
     return plan
 
 
 def _has_fixes(plan):
-    return bool(plan and (plan.get("verbs") or plan.get("dxvk_off") or plan.get("wine_alt")))
+    return bool(plan and (plan.get("verbs") or plan.get("dxvk_off")
+                          or plan.get("wine_alt") or plan.get("sync_off")))
 
 
 def apply_plan(exe_path, plan):
@@ -105,6 +109,7 @@ def apply_plan(exe_path, plan):
     cur["verbs"] = verbs
     cur["dxvk_off"] = bool(cur.get("dxvk_off")) or bool(plan.get("dxvk_off"))
     cur["wine_alt"] = bool(cur.get("wine_alt")) or bool(plan.get("wine_alt"))
+    cur["sync_off"] = bool(cur.get("sync_off")) or bool(plan.get("sync_off"))
     data[key] = cur
     _save_all(data)
     if plan.get("verbs"):
@@ -135,6 +140,8 @@ def apply_plan(exe_path, plan):
             debug.dbg_exc(e, "autofix/wine_alt")
     if plan.get("dxvk_off"):
         ok("DXVK будет отключён для этой игры (нет Vulkan)")
+    if plan.get("sync_off"):
+        ok("esync/fsync будут отключены для этой игры (сбой синхронизации)")
     return True
 
 

@@ -8,15 +8,19 @@ DXVK не активен (D3D -> OpenGL/wined3d), софтверный Vulkan (l
 База — prefix.get_wine_env (DXVK overrides/HUD/MangoHud), сверху —
 оптимизации, которые раньше не применялись вообще.
 """
+import atexit
 import os
 import re
 import shutil
 import subprocess
 import resource
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from modules import debug
+from modules import vulkan_probe
 from modules.colors import ok, info, warn, err, hint, BOLD, RESET
 from modules.config import HOME, LOG_DIR, DXVK_DIR, WINE_BIN
 from modules.prefix import get_wine_env, vulkan_ok, vulkan_api_version
@@ -60,6 +64,11 @@ def software_vulkan():
     out = getattr(vulkan_ok, "_summary", None) or ""
     if re.search(r"llvmpipe|lavapipe|softpipe|swrast", out, re.I):
         return True
+    try:
+        if vulkan_probe.software_vulkan_names(vulkan_probe.vulkan_probe()):
+            return True
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/software_vulkan")
     if not out:
         for d in ("/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"):
             try:
@@ -94,21 +103,127 @@ def _comp_cmd(kind, on):
     if kind == "xfce":
         return ["xfconf-query", "-c", "xfwm4", "-p", "/general/use_compositing",
                 "-s", "true" if on else "false"]
-    if kind == "kde":
-        return ["qdbus", "org.kde.KWin", "/Compositor",
-                "org.kde.kwin.Compositing.resume" if on else "org.kde.kwin.Compositing.suspend"]
+    # KDE: глобальное отключение композитинга БОЛЬШЕ НЕ ИСПОЛЬЗУЕТСЯ — оно
+    # вызывает попап «Графические эффекты были отключены другим приложением».
+    # Для KWin работает compositor_prepare() + точечная блокировка окном.
     return []
+
+
+def _kwin_running():
+    if not shutil.which("pgrep"):
+        return False
+    rc, _ = _run(["pgrep", "-x", "kwin_x11"], timeout=5)
+    return rc == 0
+
+
+def compositor_prepare():
+    """KWin без попапа: НЕ гасим композитор глобально.
+
+    1) если он был погашен (старой версией лаунчера) — возвращаем resume;
+    2) WindowsBlockCompositing=true — разрешаем окнам точечно блокировать
+       композитинг БЕЗ уведомлений; 3) reconfigure. Fullscreen и так
+       unredirectится; оконной игре ставим свойство окна (см. ниже).
+    """
+    if os.environ.get("XDG_SESSION_TYPE", "x11") == "wayland":
+        return False
+    if not shutil.which("qdbus") or not _kwin_running():
+        return False
+    rc, out = _run(["qdbus", "org.kde.KWin", "/Compositor",
+                    "org.kde.kwin.Compositing.active"])
+    if rc == 0 and out.strip() == "false":
+        _run(["qdbus", "org.kde.KWin", "/Compositor",
+              "org.kde.kwin.Compositing.resume"])
+    kw = shutil.which("kwriteconfig5") or shutil.which("kwriteconfig6")
+    if kw:
+        _run([kw, "--file", "kwinrc", "--group", "Compositing",
+              "--key", "WindowsBlockCompositing", "true"])
+    _run(["qdbus", "org.kde.KWin", "/KWin", "reconfigure"])
+    return True
+
+
+def _pid_tree(pid, depth=3):
+    """PID + потомки (wine → wineserver → game.exe), без зацикливания."""
+    seen, stack = {pid}, [(pid, 0)]
+    while stack:
+        p, d = stack.pop()
+        if d >= depth or not shutil.which("pgrep"):
+            continue
+        rc, out = _run(["pgrep", "-P", str(p)], timeout=5)
+        if rc != 0:
+            continue
+        for tok in out.split():
+            try:
+                c = int(tok)
+            except ValueError:
+                continue
+            if c not in seen:
+                seen.add(c)
+                stack.append((c, d + 1))
+    return sorted(seen)
+
+
+def compositor_block_window(pid):
+    """Точечная блокировка композитинга для окон PID-дерева (без попапа)."""
+    if not (shutil.which("xprop") and shutil.which("xdotool")):
+        return 0
+    n = 0
+    for p in _pid_tree(pid):
+        rc, out = _run(["xdotool", "search", "--pid", str(p)], timeout=8)
+        if rc != 0:
+            continue
+        for wid in out.split():
+            if not wid.isdigit():
+                continue
+            rc2, _ = _run(["xprop", "-id", wid, "-f",
+                           "_KDE_NET_WM_BLOCK_COMPOSITING", "32c", "-set",
+                           "_KDE_NET_WM_BLOCK_COMPOSITING", "1"], timeout=8)
+            if rc2 == 0:
+                n += 1
+    return n
+
+
+def start_compositor_blocker(proc, seconds=30):
+    """Фоновый цикл до 30 с: окно игры появляется не сразу после старта."""
+    if os.environ.get("XDG_SESSION_TYPE", "x11") == "wayland":
+        return None
+    if not _kwin_running():
+        return None
+
+    def _loop():
+        deadline = time.time() + seconds
+        while time.time() < deadline:
+            try:
+                if proc.poll() is not None:
+                    return
+                if compositor_block_window(proc.pid) > 0:
+                    return
+            except Exception as e:
+                debug.dbg_exc(e, "smooth/blocker")
+                return
+            time.sleep(1.0)
+
+    t = threading.Thread(target=_loop, daemon=True, name="kwin-block")
+    t.start()
+    return t
 
 
 _comp_state = {"kind": "", "depth": 0}
 
 
 def pre_launch():
-    """Гасит композитор на время игры; счётчик — чтобы несколько игр не мешали."""
+    """Готовит композитор к игре; счётчик — чтобы несколько игр не мешали.
+
+    KDE: БЕЗ глобального отключения (попап KWin) — compositor_prepare +
+    точечная блокировка окном. MATE/XFCE: обратимое отключение, как раньше.
+    """
     try:
         if _comp_state["depth"] == 0:
             kind = detect_compositor()
-            if kind:
+            if kind == "kde" or (not kind and _kwin_running()):
+                compositor_prepare()
+                _comp_state["kind"] = "kde"
+                info("KWin: композитор не гасится глобально — блокировка окном игры")
+            elif kind:
                 _run(_comp_cmd(kind, False))
                 _comp_state["kind"] = kind
                 info(f"Композитор ({kind}) отключён на время игры")
@@ -118,15 +233,31 @@ def pre_launch():
 
 
 def post_launch():
-    """Возвращает композитор, когда закрылась последняя игра."""
+    """Возвращает композитор, когда закрылась последняя игра.
+
+    KDE: возвращать нечего — глобально ничего не гасили. MATE/XFCE: обратно.
+    """
     try:
         if _comp_state["depth"] > 0:
             _comp_state["depth"] -= 1
         if _comp_state["depth"] == 0 and _comp_state["kind"]:
-            _run(_comp_cmd(_comp_state["kind"], True))
+            if _comp_state["kind"] != "kde":
+                _run(_comp_cmd(_comp_state["kind"], True))
             _comp_state["kind"] = ""
     except Exception as e:
         debug.dbg_exc(e, "smooth/post_launch")
+
+
+def _restore_compositor_atexit():
+    """trap EXIT: возвращаем композитор даже при аварийном выходе лаунчера."""
+    try:
+        while _comp_state["depth"] > 0:
+            post_launch()
+    except Exception:
+        pass
+
+
+atexit.register(_restore_compositor_atexit)
 
 
 @contextmanager
@@ -151,6 +282,27 @@ def raise_fd_limit():
         return 0
 
 
+def _sudo_nopasswd():
+    """sudo доступен БЕЗ пароля? (не требуем root молча, без prompt)."""
+    if not shutil.which("sudo"):
+        return False
+    rc, _ = _run(["sudo", "-n", "true"], timeout=10)
+    return rc == 0
+
+
+def _apply_limits_conf():
+    """Однократно закрепляет лимиты через sudo без пароля (если доступен)."""
+    try:
+        r = subprocess.run(["sudo", "-n", "tee",
+                            "/etc/security/limits.d/99-wine.conf"],
+                           input="* soft nofile 1048576\n* hard nofile 1048576\n",
+                           text=True, capture_output=True, timeout=30)
+        return r.returncode == 0
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/limits-conf")
+        return False
+
+
 def kernel_fsync():
     """futex_waitv (fsync) есть с ядра 5.16."""
     m = re.match(r"(\d+)\.(\d+)", os.uname().release)
@@ -167,15 +319,36 @@ def _is_dxvk_dll(p):
         return False
 
 
-def dxvk_active(prefix):
+def dxvk_active(prefix, wine_bin=None):
+    """DXVK реально активен: DLL на месте И (если wine доступен) реестр
+    DllOverrides=native подтверждён reg query. Без wine — только файлы."""
     s32 = Path(prefix) / "drive_c" / "windows" / "system32"
-    return _is_dxvk_dll(s32 / "d3d11.dll") and _is_dxvk_dll(s32 / "dxgi.dll")
+    files_ok = _is_dxvk_dll(s32 / "d3d11.dll") and _is_dxvk_dll(s32 / "dxgi.dll")
+    if not files_ok:
+        return False
+    wb = Path(wine_bin) if wine_bin else WINE_BIN
+    try:
+        if wb.exists() and os.access(wb, os.X_OK):
+            from modules.wine import dxvk_registry_active
+            return dxvk_registry_active(prefix, wb)
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/dxvk_active")
+    return files_ok
 
 
 def smooth_env(use_dxvk=True, exe_path=None, hud=""):
     """Единый набор оптимизаций для ЛЮБОЙ Wine-игры."""
     env = get_wine_env(use_dxvk=use_dxvk, exe_path=exe_path)
     raise_fd_limit()
+    try:
+        vk_env, _facts = vulkan_probe.vulkan_env_prepare()
+        for k, v in vk_env.items():
+            if k in ("LD_LIBRARY_PATH", "PATH"):
+                env[k] = v
+            else:
+                env.setdefault(k, v)
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/vulkan-env")
     env.setdefault("WINEDEBUG", "-all")
     env["WINEESYNC"] = "1"
     if kernel_fsync():
@@ -202,22 +375,49 @@ def smooth_env(use_dxvk=True, exe_path=None, hud=""):
 
 def collect(exe_path=None):
     prefix = Path(get_wine_env(exe_path=exe_path)["WINEPREFIX"])
+    try:
+        vk_env, vk_facts = vulkan_probe.vulkan_env_prepare()
+        probe = vulkan_probe.vulkan_probe(vk_env)
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/collect-vulkan")
+        vk_facts, probe = {}, {}
+    vk_ver = vulkan_api_version() or vulkan_probe.probe_best_api(probe)
+    vk_ok = bool(probe.get("ok")) if probe.get("loader") else False
+    soft = software_vulkan() or bool(vulkan_probe.software_vulkan_names(probe))
+    try:
+        fd_hard = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+    except Exception:
+        fd_hard = 0
     return {
-        "prefix": prefix, "gpus": detect_gpus(), "vulkan": vulkan_ok(),
-        "vk_ver": vulkan_api_version(), "soft_vk": software_vulkan(),
-        "dxvk_dir": DXVK_DIR.exists(), "dxvk_active": dxvk_active(prefix),
+        "prefix": prefix, "gpus": detect_gpus(), "vulkan": vk_ok,
+        "vk_ver": vk_ver, "soft_vk": soft,
+        "dxvk_dir": DXVK_DIR.exists(), "dxvk_active": dxvk_active(prefix, WINE_BIN),
         "fsync": kernel_fsync(), "kernel": os.uname().release,
         "comp": detect_compositor(), "fd": raise_fd_limit(),
+        "vk_probe": probe, "vk_facts": vk_facts, "fd_hard": fd_hard,
+        "esync": True,
     }
+
+
+def _yn(v):
+    """Булево в человекочитаемое да/нет (никаких питоновских True/False)."""
+    return "да" if v else "нет"
 
 
 def print_report(st):
     print(f"{BOLD}=== ПЛАВНОСТЬ: ДИАГНОСТИКА (для всех игр) ==={RESET}")
-    info(f"Ядро:        {st['kernel']} | esync: да | fsync: {'да' if st['fsync'] else 'нет'}")
+    info(f"Ядро:        {st['kernel']} | esync: да | fsync: {_yn(st['fsync'])}")
     info(f"GPU:         {', '.join(d + ' — ' + n for d, n in st['gpus']) or 'не определён'}")
-    vv = ".".join(map(str, st["vk_ver"])) if st["vk_ver"] else "неизвестна"
-    info(f"Vulkan:      {'есть' if st['vulkan'] else 'нет'} (API {vv})")
-    info(f"DXVK:        файлы {st['dxvk_dir']}, в префиксе "
+    vv = ".".join(map(str, st["vk_ver"])) if st.get("vk_ver") else "неизвестна"
+    probe = st.get("vk_probe") or {}
+    gpus = probe.get("gpus") or []
+    vk_line = f"Vulkan:      {_yn(st['vulkan'])} (API {vv})"
+    if gpus:
+        vk_line += " — " + ", ".join(g["name"] for g in gpus)
+    info(vk_line)
+    if probe.get("error") and not probe.get("ok"):
+        warn(f"Vulkan probe: {probe['error']}")
+    info(f"DXVK:        файлы {_yn(st['dxvk_dir'])}, в префиксе "
          f"{'активен' if st['dxvk_active'] else 'НЕ активен'}")
     info(f"Композитор:  {st['comp'] or 'нет'} | лимит файлов: {st['fd']}")
     info(f"Префикс:     {st['prefix']}")
@@ -238,7 +438,47 @@ def cmd_game_doctor(arg=""):
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         report = LOG_DIR / "game-doctor.txt"
-        report.write_text("\n".join(f"{k}: {v}" for k, v in st.items()), encoding="utf-8")
+        lines = []
+        for k, v in st.items():
+            if k in ("vk_probe", "vk_facts"):
+                continue
+            if isinstance(v, bool):
+                v = 1 if v else 0      # нормализация булевых в 0/1
+            lines.append(f"{k}: {v}")
+        lines.append("")
+        lines.append("=== ФАКТЫ (вывод команд) ===")
+        lines += vulkan_probe.format_probe(st.get("vk_probe") or {})
+        vf = st.get("vk_facts") or {}
+        for key in ("loader", "icd", "kernel_driver", "admin_cmd"):
+            if vf.get(key):
+                lines.append(f"{key}: {vf[key]}")
+        for note in vf.get("notes", []):
+            lines.append(f"note: {note}")
+        try:
+            if WINE_BIN.exists() and os.access(WINE_BIN, os.X_OK):
+                from modules.wine import _wine_reg_env
+                r = subprocess.run([str(WINE_BIN), "reg", "query",
+                                    r"HKCU\Software\Wine\DllOverrides"],
+                                   env=_wine_reg_env(st["prefix"]),
+                                   capture_output=True, text=True, timeout=60)
+                lines.append(f"$ wine reg query HKCU\Software\Wine\DllOverrides "
+                             f"(rc={r.returncode})")
+                lines += ((r.stdout or "") + (r.stderr or "")).splitlines()
+            else:
+                lines.append("wine reg query: wine-бинарь отсутствует")
+        except Exception as e:
+            lines.append(f"wine reg query: {e}")
+        try:
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+            lines.append(f"ulimit -n: soft={soft} hard={hard}")
+            if hard != resource.RLIM_INFINITY and hard < 524288:
+                lines.append("лимит ниже 524288: выше hard — только админ "
+                             "(/etc/security/limits.d/99-wine.conf)")
+        except Exception as e:
+            lines.append(f"ulimit: {e}")
+        lines.append(f"esync: WINEESYNC=1 при запуске; fsync: {_yn(st['fsync'])} "
+                     f"(ядро {st['kernel']})")
+        report.write_text("\n".join(lines), encoding="utf-8")
         hint(f"Отчёт: {report}")
     except Exception as e:
         debug.dbg_exc(e, "smooth/report")
@@ -324,7 +564,11 @@ def cmd_fps(arg=""):
                 if not ready and WINE_BIN.exists():
                     ready = prefix_mod.ensure_prefix()
                 if ready and wine_mod.install_dxvk_to_wine():
-                    done.append("DXVK установлен/обновлён под твой Vulkan")
+                    if collect().get("dxvk_active"):
+                        done.append("DXVK установлен/обновлён под твой Vulkan")
+                    else:
+                        blockers.append("DXVK скопирован, но НЕ активирован в реестре "
+                                        "префикса — см. game-doctor")
                 elif not ready:
                     blockers.append("префикс не готов — DXVK встанет при первом запуске игры")
                 else:
@@ -362,6 +606,16 @@ def cmd_fps(arg=""):
     fd = raise_fd_limit()
     if fd:
         done.append(f"лимит файлов поднят до {fd}")
+    try:
+        _soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        if hard != resource.RLIM_INFINITY and hard < 524288:
+            if _sudo_nopasswd() and _apply_limits_conf():
+                done.append("лимиты закреплены в /etc/security/limits.d/99-wine.conf")
+            else:
+                blockers.append(f"лимит файлов ограничен hard={hard}; выше — только "
+                                "админ: /etc/security/limits.d/99-wine.conf")
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/fps-limits")
 
     # Что мешает — по диагностике (драйвер/софтверный Vulkan).
     if any(d == "nouveau" for d, _ in st["gpus"]):

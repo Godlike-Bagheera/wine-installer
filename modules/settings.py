@@ -1,5 +1,6 @@
 """settings.json, history.json."""
 import json
+import os
 import time
 from pathlib import Path
 from modules import state, debug
@@ -29,6 +30,12 @@ def save_settings(data):
         SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
         state.atomic_write_text(
             SETTINGS_FILE, json.dumps(data, ensure_ascii=False, indent=2))
+        # Токен (если задан) — только в этом файле с правами 600.
+        if (data.get("gh_token") or "").strip():
+            try:
+                os.chmod(SETTINGS_FILE, 0o600)
+            except OSError:
+                pass
         # gh_proxies()/log_keep_days из config читают кэш overrides — обновляем
         from modules import config
         config.reload_user_settings()
@@ -56,6 +63,11 @@ def apply_settings():
     if s.get("debug_mode", False) and not state.DEBUG_MODE:
         state.DEBUG_MODE = True
         debug.dbg("Дебаг включён из настроек")
+    # Прокси из конфига — для всех загрузок (urllib читает env).
+    proxy = (s.get("proxy") or "").strip()
+    if proxy:
+        os.environ.setdefault("http_proxy", proxy)
+        os.environ.setdefault("https_proxy", proxy)
 
 
 def load_history():

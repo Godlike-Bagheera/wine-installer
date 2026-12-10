@@ -19,7 +19,7 @@ from modules.config import (
     SUPPORTED_EXT, OK_RUN_SECONDS,
 )
 from modules.prefix import ensure_prefix, get_wine_env
-from modules.smooth import smooth_env, pre_launch, post_launch
+from modules.smooth import smooth_env, pre_launch, post_launch, start_compositor_blocker
 from modules.wine import install_dxvk_to_wine
 from modules.winetricks import (
     detect_missing_libs, filter_line,
@@ -570,6 +570,7 @@ def launch(path, engine=None):
     fixes = autofix.get_fixes(path)
     dxvk_off = bool(fixes.get("dxvk_off"))
     wine_alt = bool(fixes.get("wine_alt"))
+    sync_off = bool(fixes.get("sync_off"))
     prefix = get_wine_env(exe_path=path)["WINEPREFIX"]
     if not dxvk_off and DXVK_DIR.exists() and (Path(prefix) / "drive_c" / "windows" / "system32").exists():
         install_dxvk_to_wine(exe_path=path)
@@ -581,6 +582,10 @@ def launch(path, engine=None):
     _tts_say(f"Запускаю {path.stem}")
 
     wine_env = smooth_env(use_dxvk=not dxvk_off, exe_path=path)
+    if sync_off:
+        wine_env["WINEESYNC"] = "0"
+        wine_env["WINEFSYNC"] = "0"
+        info("esync/fsync отключены для этой игры (автофикс: сбой синхронизации)")
     pre_launch()
     cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None))
     debug.dbg(f"Launch: {cmd}")
@@ -618,5 +623,11 @@ def launch(path, engine=None):
     t = threading.Thread(target=_watch_game, args=(proc, logf, path, name, log_path, start_time),
                          daemon=True, name=f"gamewatch-{name}")
     t.start()
+    # KWin: точечная блокировка композитинга окном игры (без глобального
+    # отключения и без попапа). Окно появляется не сразу — цикл до 30 с.
+    try:
+        start_compositor_blocker(proc)
+    except Exception as e:
+        debug.dbg_exc(e, "launch/compositor-blocker")
     ok(f"Игра '{name}' запущена в фоне — терминал доступен.")
     hint("Команды: gamestatus, stopgame <имя|all>, waitgame <имя>, games")
