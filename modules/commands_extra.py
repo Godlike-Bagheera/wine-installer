@@ -162,8 +162,6 @@ def cmd_settings(args=""):
 
 def cmd_maxfps(arg=""):
     """maxfps — одна кнопка максимума FPS; maxfps off — обратно на ровные 60."""
-    import shutil
-    from modules.settings import load_settings, save_settings, apply_settings
     s = load_settings()
     off = (arg or "").strip().lower() in ("off", "выкл", "0", "balanced")
     s["use_gamescope"] = True
