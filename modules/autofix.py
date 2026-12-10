@@ -26,6 +26,7 @@ RULES = [
     (re.compile(r"xaudio2_\d+\.dll", re.I),                     ("verbs", ["xact"])),
     (re.compile(r"OpenAL32\.dll", re.I),                        ("verbs", ["openal"])),
     (re.compile(r"quartz\.dll", re.I),                          ("verbs", ["quartz"])),
+    (re.compile(r"mfplat|mfreadwrite|mferror|media foundation", re.I), ("verbs", ["mf"])),
     (re.compile(r"mfc42\.dll", re.I),                           ("verbs", ["mfc42"])),
     (re.compile(r"riched20\.dll", re.I),                        ("verbs", ["riched20"])),
     (re.compile(r"vkCreateInstance|no suitable vulkan|dxvk fail|failed to create.*vulkan|vulkan.*not.*supported", re.I), ("dxvk_off",)),

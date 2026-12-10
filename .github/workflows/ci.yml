@@ -61,3 +61,4 @@ jobs:
           python tests/test_mangohud.py
           python tests/test_gamescope.py
           python tests/test_sha256.py
+          python tests/test_autofix_dll.py
