@@ -1,4 +1,4 @@
-"""Тесты для команды maxfps: регистрация, поведение on/off, консистентность реестров."""
+"""Тесты maxfps: регистрация, toggle-поведение, fsr-режим, возврат настроек."""
 import os
 import sys
 import tempfile
@@ -12,15 +12,24 @@ os.environ["HOME"] = _test_home
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from modules.settings import load_settings, save_settings, apply_settings
-from modules.commands_extra import cmd_maxfps
-from modules.config import EXPECTED_COMMANDS
-from modules.ui import ARGS_COMMANDS
-from modules.help import COMMAND_HELP, ALIASES
+from modules.settings import load_settings, save_settings, apply_settings  # noqa: E402
+from modules.commands_extra import cmd_maxfps, MAXFPS_KEYS  # noqa: E402
+from modules.config import EXPECTED_COMMANDS, SETTINGS_FILE  # noqa: E402
+from modules.ui import ARGS_COMMANDS  # noqa: E402
+from modules.help import COMMAND_HELP, ALIASES  # noqa: E402
+from modules.gamemode import gamemode_available  # noqa: E402
 
 
 class TestMaxfpsCommand(unittest.TestCase):
-    """Проверка команды maxfps: регистрация, on/off, алиасы."""
+    """maxfps: регистрация, включение/повторное выключение, fsr, возврат."""
+
+    def setUp(self):
+        # Чистый лист настроек перед каждым тестом.
+        try:
+            SETTINGS_FILE.unlink()
+        except FileNotFoundError:
+            pass
+        apply_settings()
 
     def test_registration_in_expected_commands(self):
         """maxfps должен быть в EXPECTED_COMMANDS."""
@@ -41,65 +50,107 @@ class TestMaxfpsCommand(unittest.TestCase):
 
     def test_aliases_in_aliases(self):
         """Алиасы turbo/макс/максимум должны указывать на maxfps в ALIASES."""
-        self.assertIn("turbo", ALIASES)
-        self.assertIn("макс", ALIASES)
-        self.assertIn("максимум", ALIASES)
         self.assertEqual(ALIASES["turbo"], "maxfps")
         self.assertEqual(ALIASES["макс"], "maxfps")
         self.assertEqual(ALIASES["максимум"], "maxfps")
 
     def test_maxfps_on_profile(self):
-        """maxfps без аргументов: gamescope/fsr/gplasync=True, mangohud=False."""
+        """maxfps: gamescope+gplasync, без FSR, mangohud выкл, бэкап сохранён."""
         s = load_settings()
-        s["use_gamescope"] = False
-        s["use_gamescope_fsr"] = False
-        s["use_dxvk_gplasync"] = False
         s["use_mangohud"] = True
         save_settings(s)
-        apply_settings()
 
-        result = cmd_maxfps("")
-        self.assertTrue(result)
+        self.assertTrue(cmd_maxfps(""))
 
         s2 = load_settings()
+        self.assertEqual(s2["maxfps_mode"], "maxfps")
         self.assertTrue(s2["use_gamescope"])
-        self.assertTrue(s2["use_gamescope_fsr"])
+        self.assertFalse(s2["use_gamescope_fsr"])
         self.assertTrue(s2["use_dxvk_gplasync"])
         self.assertFalse(s2["use_mangohud"])
-        # use_gamemode зависит от наличия gamemoderun — не ассертим
+        self.assertEqual(s2["use_gamemode"], gamemode_available())
+        self.assertTrue(s2["maxfps_backup"]["use_mangohud"])
 
-    def test_maxfps_off_profile(self):
-        """maxfps off: gplasync=False, mangohud=True; gamescope/fsr остаются True."""
+    def test_maxfps_toggle_off_restores(self):
+        """Повтор той же команды выключает и возвращает значения как были."""
         s = load_settings()
+        s["use_mangohud"] = True
         s["use_gamescope"] = False
-        s["use_gamescope_fsr"] = False
-        s["use_dxvk_gplasync"] = True
-        s["use_mangohud"] = False
         save_settings(s)
-        apply_settings()
+        before = {k: load_settings().get(k) for k in MAXFPS_KEYS}
 
-        result = cmd_maxfps("off")
-        self.assertTrue(result)
+        cmd_maxfps("")
+        cmd_maxfps("")
 
         s2 = load_settings()
-        self.assertTrue(s2["use_gamescope"])
-        self.assertTrue(s2["use_gamescope_fsr"])
-        self.assertFalse(s2["use_dxvk_gplasync"])
-        self.assertTrue(s2["use_mangohud"])
+        self.assertEqual(s2.get("maxfps_mode", ""), "")
+        self.assertNotIn("maxfps_backup", s2)
+        for k in MAXFPS_KEYS:
+            self.assertEqual(s2.get(k), before[k], f"Ключ {k} не возвращён")
 
-    def test_maxfps_off_variants(self):
-        """maxfps off работает с вариантами: off, выкл, 0, balanced."""
-        for arg in ("off", "выкл", "0", "balanced", "OFF", "Выкл"):
-            s = load_settings()
-            s["use_dxvk_gplasync"] = True
-            s["use_mangohud"] = False
-            save_settings(s)
-            apply_settings()
+    def test_fsr_mode_and_toggle(self):
+        """maxfps fsr: gamescope+FSR; повтор maxfps fsr — выкл с возвратом."""
+        cmd_maxfps("fsr")
+        s = load_settings()
+        self.assertEqual(s["maxfps_mode"], "fsr")
+        self.assertTrue(s["use_gamescope"])
+        self.assertTrue(s["use_gamescope_fsr"])
+        self.assertTrue(s["use_dxvk_gplasync"])
+        self.assertFalse(s["use_mangohud"])
 
+        cmd_maxfps("fsr")
+        s2 = load_settings()
+        self.assertEqual(s2.get("maxfps_mode", ""), "")
+        self.assertFalse(s2["use_gamescope_fsr"])
+        self.assertFalse(s2["use_gamescope"])
+        self.assertNotIn("maxfps_backup", s2)
+
+    def test_mode_switch_keeps_backup(self):
+        """maxfps -> fsr -> maxfps -> выкл: исходные настройки возвращаются."""
+        s = load_settings()
+        s["use_mangohud"] = True
+        save_settings(s)
+
+        cmd_maxfps("")
+        cmd_maxfps("fsr")
+        s = load_settings()
+        self.assertEqual(s["maxfps_mode"], "fsr")
+        self.assertTrue(s["use_gamescope_fsr"])
+        self.assertTrue(s["maxfps_backup"]["use_mangohud"])
+
+        cmd_maxfps("")
+        s = load_settings()
+        self.assertEqual(s["maxfps_mode"], "maxfps")
+        self.assertFalse(s["use_gamescope_fsr"])
+
+        cmd_maxfps("")
+        s = load_settings()
+        self.assertEqual(s.get("maxfps_mode", ""), "")
+        self.assertTrue(s["use_mangohud"])
+
+    def test_explicit_off_variants(self):
+        """Явный off (off/выкл/0/fsr off) выключает из любого режима."""
+        for arg in ("off", "выкл", "0", "OFF", "Выкл", "fsr off"):
+            cmd_maxfps("fsr")
             cmd_maxfps(arg)
-            s2 = load_settings()
-            self.assertFalse(s2["use_dxvk_gplasync"], f"Аргумент {arg} не выключил gplasync")
-            self.assertTrue(s2["use_mangohud"], f"Аргумент {arg} не включил mangohud")
+            s = load_settings()
+            self.assertEqual(s.get("maxfps_mode", ""), "", f"Аргумент {arg}")
+            self.assertFalse(s["use_dxvk_gplasync"], f"Аргумент {arg}")
+
+    def test_off_when_already_off(self):
+        """off при выключенном maxfps — не падает и ничего не ломает."""
+        self.assertTrue(cmd_maxfps("off"))
+        s = load_settings()
+        self.assertEqual(s.get("maxfps_mode", ""), "")
+        self.assertNotIn("maxfps_backup", s)
+
+    def test_on_is_idempotent(self):
+        """maxfps on при включённом режиме не выключает его (в отличие от повтора)."""
+        cmd_maxfps("")
+        cmd_maxfps("on")
+        s = load_settings()
+        self.assertEqual(s["maxfps_mode"], "maxfps")
+        self.assertTrue(s["use_dxvk_gplasync"])
 
 
 if __name__ == "__main__":

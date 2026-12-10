@@ -244,6 +244,7 @@ DEFAULT_SETTINGS = {
     "use_mangohud": False,
     "use_gamescope": False,
     "use_gamescope_fsr": False,
+    "maxfps_mode": "",
     "use_tts_notify": False,
     "use_per_game_prefix": False,
     "log_keep_days": 30,

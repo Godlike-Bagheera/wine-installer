@@ -12,7 +12,7 @@ from modules.colors import ok, info, warn, err, hint, CYAN, BOLD, DIM, YELLOW, R
 from modules.config import (
     WINE_DIR, BIN_DIR, DESKTOP_DIRS, SHORTCUTS_DIR, DXVK_OVERRIDES,
     WINE_PREFIX, WINE_BIN, DEBUG_LOG, HISTORY_FILE, SETTINGS_FILE,
-    FREE_GAMES,
+    FREE_GAMES, DEFAULT_SETTINGS,
 )
 from modules.gamemode import gamemode_available
 from modules.java import find_java
@@ -160,43 +160,72 @@ def cmd_settings(args=""):
     warn("settings <ключ> on|off — см. `settings` (список ключей)")
 
 
+# Ключи настроек, которые трогает maxfps. При включении их значения
+# запоминаются в maxfps_backup и возвращаются как были при выключении.
+MAXFPS_KEYS = ("use_gamemode", "use_dxvk_gplasync", "use_mangohud",
+               "use_gamescope", "use_gamescope_fsr")
+
+
 def cmd_maxfps(arg=""):
-    """maxfps — одна кнопка максимума FPS; maxfps off — обратно на ровные 60."""
+    """maxfps — максимум FPS/плавности; повтор той же команды — выкл; maxfps fsr — +FSR."""
     s = load_settings()
-    off = (arg or "").strip().lower() in ("off", "выкл", "0", "balanced")
-    s["use_gamescope"] = True
-    s["use_gamescope_fsr"] = True
-    # GameMode: как в cmd_fps/gamemode — проверяем и бинарь, и libgamemodeauto,
-    # иначе настройка «вкл» врала бы на системе без библиотеки.
+    tokens = (arg or "").lower().split()
+    forced_off = any(t in ("off", "выкл", "0") for t in tokens)
+    forced_on = any(t in ("on", "вкл", "1") for t in tokens)
+    mode = "fsr" if ("fsr" in tokens or "фср" in tokens) else "maxfps"
+    cur = s.get("maxfps_mode") or ""
+
+    # Та же команда второй раз (или явный off) — выключаем и возвращаем как было.
+    if forced_off or (cur == mode and not forced_on):
+        if not cur:
+            info("maxfps уже выключен")
+            hint("maxfps — максимум FPS; maxfps fsr — то же + FSR-апскейл")
+            return True
+        backup = s.pop("maxfps_backup", {})
+        if not isinstance(backup, dict):
+            backup = {}
+        for k in MAXFPS_KEYS:
+            s[k] = backup.get(k, DEFAULT_SETTINGS.get(k, False))
+        s["maxfps_mode"] = ""
+        save_settings(s)
+        apply_settings()
+        if s.get("use_mangohud"):
+            from modules.mangohud import ensure_config
+            ensure_config()
+        ok("maxfps выключен — настройки возвращены как были до включения")
+        hint("Снова максимум: maxfps (или maxfps fsr)")
+        return True
+
+    # Первое включение — запоминаем текущие значения для возврата.
+    if not cur:
+        s["maxfps_backup"] = {k: s.get(k, DEFAULT_SETTINGS.get(k, False))
+                              for k in MAXFPS_KEYS}
     gm_on = gamemode_available()
     s["use_gamemode"] = gm_on
-    if off:
-        s["use_dxvk_gplasync"] = False
-        s["use_mangohud"] = True
-    else:
-        s["use_dxvk_gplasync"] = True
-        s["use_mangohud"] = False
+    s["use_dxvk_gplasync"] = True
+    s["use_mangohud"] = False
+    s["use_gamescope"] = True
+    s["use_gamescope_fsr"] = (mode == "fsr")
+    s["maxfps_mode"] = mode
     save_settings(s)
     apply_settings()
+    from modules.smooth import raise_fd_limit
+    raise_fd_limit()
     gm_txt = "+gamemode" if gm_on else ""
-    if off:
-        # «Ровные 60» сразу: тот же конфиг, что пишет hud on (идемпотентно).
-        from modules.mangohud import ensure_config, detect_mangohud, admin_hint
-        ensure_config()
-        ok(f"Профиль «ровные 60»: gamescope+FSR{gm_txt}, MangoHud fps_limit=60")
-        if not detect_mangohud():
-            hint(admin_hint())
-        hint("Максимум FPS: maxfps")
+    if mode == "fsr":
+        ok(f"МАКСИМУМ FPS + FSR: gamescope+FSR(720p->1080p){gm_txt}+gplasync, лимит 60 снят")
     else:
-        ok(f"МАКСИМУМ FPS: gamescope+FSR(720p->1080p){gm_txt}+gplasync, лимит 60 снят")
-        warn("gplasync может давать артефакты шейдеров; оверлей MangoHud выключен")
-        hint("Обратно на ровные 60: maxfps off")
+        ok(f"МАКСИМУМ FPS: gamescope(ровный кадр){gm_txt}+gplasync, лимит 60 снят")
+    info("При запуске игры само: esync/fsync, кэш шейдеров, DXVK/VKD3D, LAA, лимит файлов")
+    warn("gplasync может давать артефакты шейдеров; оверлей MangoHud выключен")
     if not gm_on:
         hint("GameMode недоступен — пропускаю; пакет gamemode или "
              "flatpak com.feralinteractive.GameMode")
     from modules.gamescope import find_gamescope
     if not find_gamescope():
         hint("gamescope: portable AppImage скачается при первом запуске игры (без root)")
+    repeat = "maxfps fsr" if mode == "fsr" else "maxfps"
+    hint(f"Повтори «{repeat}» — выключить и вернуть настройки как были")
     return True
 
 

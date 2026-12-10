@@ -33,7 +33,7 @@ COMMAND_HELP = {
     "help": "Показать эту справку — все команды одним списком",
     "history": "Показать историю запусков: статус, давность и время в игре",
     "hud": "MangoHud: ровные 60 FPS — hud on|off|config, статистика GPU/CPU",
-    "maxfps": "Одна кнопка максимума FPS: gamescope+FSR, gamemode, gplasync, без лимита 60",
+    "maxfps": "Максимум FPS и плавности: повтор команды — выкл; maxfps fsr — то же + FSR",
     "install-java": "Скачать портативную JDK 17 в ~/java — нужна для OptiFine и Legacy",
     "legacy": "Установить Legacy Launcher (portable .jar на Java — обход бага Wine)",
     "loadworlds": "Вернуть миры Minecraft с Диска D обратно в .minecraft/saves",
