@@ -307,6 +307,92 @@ src = inspect.getsource(commands.cmd_steamfix)
 check("cmd_steamfix: нет ручной подсказки «Скачай Goldberg»", "Скачай Goldberg" not in src)
 check("cmd_steamfix: использует goldberg.install_for_exe", "install_for_exe" in src)
 
+print("== 9. find_exe / steamfix / «Игра >»: полный путь к .exe и папке ==")
+import modules.launcher as launcher                # noqa: E402
+import modules.ui as ui                            # noqa: E402
+from urllib.parse import quote                     # noqa: E402
+
+pf = tmp / "PortalFull"
+(pf / "portal").mkdir(parents=True)
+(pf / "portal" / "gameinfo.txt").write_text(
+    '"GameInfo"\n{\n\tgame\t\t"Portal"\n\tSteamAppId\t\t400\n}\n',
+    encoding="utf-8")
+main_exe = pf / "Hdbfi.exe"
+main_exe.write_bytes(b"MZ" + b"\x00" * 4096)
+# мусор КРУПНЕЕ главного exe — фильтр обязан его отбросить
+(pf / "unins000.exe").write_bytes(b"MZ" + b"\x00" * (8 * 1024 * 1024))
+(pf / "vcredist_x64.exe").write_bytes(b"MZ" + b"\x00" * (9 * 1024 * 1024))
+(pf / "bin").mkdir()
+(pf / "bin" / "tool.exe").write_bytes(b"MZ" + b"\x00" * 1024)
+
+check("find_exe: полный путь к .exe", launcher.find_exe(str(main_exe)) == [main_exe])
+check("find_exe: путь к ПАПКЕ -> главный exe (мусор отброшен)",
+      launcher.find_exe(str(pf)) == [main_exe])
+check("find_exe: кавычки вокруг пути",
+      launcher.find_exe('"' + str(main_exe) + '"') == [main_exe])
+sp = tmp / "My Game"
+sp.mkdir()
+sp_exe = sp / "Hdbfi.exe"
+sp_exe.write_bytes(b"MZ" + b"\x00" * 2048)
+check("find_exe: путь с пробелами без кавычек",
+      launcher.find_exe(str(sp_exe)) == [sp_exe])
+check("find_exe: file:// URI с пробелами (%20)",
+      launcher.find_exe("file://" + quote(str(sp_exe), safe="/")) == [sp_exe])
+
+old_cwd = Path.cwd()
+os.chdir(tmp)
+try:
+    check("find_exe: относительный путь от CWD",
+          launcher.find_exe("PortalFull/Hdbfi.exe") == [main_exe])
+finally:
+    os.chdir(old_cwd)
+
+hg = Path(os.environ["HOME"]) / "games" / "Portal"
+hg.mkdir(parents=True)
+h_exe = hg / "Hdbfi.exe"
+h_exe.write_bytes(b"MZ" + b"\x00" * 2048)
+check("find_exe: ~/games/... разворачивается",
+      launcher.find_exe("~/games/Portal/Hdbfi.exe") == [h_exe])
+
+two = tmp / "TwoExes"
+two.mkdir()
+(two / "small.exe").write_bytes(b"MZ" + b"\x00" * 1024)
+(two / "big.exe").write_bytes(b"MZ" + b"\x00" * 8192)
+check("find_exe: папка с 2 exe -> крупнейший",
+      launcher.find_exe(str(two)) == [two / "big.exe"])
+empty = tmp / "EmptyFolder"
+empty.mkdir()
+check("find_exe: папка без .exe -> []", launcher.find_exe(str(empty)) == [])
+check("find_exe: несуществующий путь -> []",
+      launcher.find_exe(str(tmp / "nope.exe")) == [])
+check("find_exe: пустая строка -> []", launcher.find_exe("") == [])
+
+called_pf = {}
+with mock.patch.object(gb, "install_for_exe",
+                       side_effect=lambda e, appid=None: called_pf.update(exe=e) or 2):
+    commands.cmd_steamfix(str(main_exe))
+check("steamfix <полный путь к .exe> -> install_for_exe(exe)",
+      called_pf.get("exe") == main_exe)
+called_pd = {}
+with mock.patch.object(gb, "install_for_exe",
+                       side_effect=lambda e, appid=None: called_pd.update(exe=e) or 2):
+    commands.cmd_steamfix(str(pf))
+check("steamfix <папка> -> install_for_exe(главный exe)",
+      called_pd.get("exe") == main_exe)
+
+launched = {}
+with mock.patch.object(ui, "launch",
+                       side_effect=lambda p, engine=None: launched.update(path=p)):
+    last, cont = ui.process_input(str(main_exe), None)
+check("«Игра >» полный путь к .exe -> launch(exe)",
+      cont and launched.get("path") == main_exe and last == str(main_exe))
+launched2 = {}
+with mock.patch.object(ui, "launch",
+                       side_effect=lambda p, engine=None: launched2.update(path=p)):
+    last2, cont2 = ui.process_input(str(pf), None)
+check("«Игра >» путь к папке -> launch(главный exe)",
+      cont2 and launched2.get("path") == main_exe)
+
 print()
 if fails:
     print(f"ПРОВАЛОВ: {len(fails)} -> {fails}")

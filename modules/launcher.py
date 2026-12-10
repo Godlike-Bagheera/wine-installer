@@ -254,12 +254,87 @@ def launch_native(path):
     return launch(path, engine="native")
 
 
+def _clean_path_input(name):
+    """Нормализация пути из ввода: кавычки, file://, пробелы по краям."""
+    s = (name or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1].strip()
+    if s.lower().startswith("file://"):
+        from urllib.parse import unquote, urlparse
+        s = unquote(urlparse(s).path)
+    return s
+
+
+# Установщики/редисты/краш-хендлеры — не главные exe игры
+_JUNK_EXE_RE = re.compile(
+    r"^(?:unins|setup|install|vcredist|dxsetup|dotnet|redist|crashpad|"
+    r"unitycrashhandler|beinstall|battleye|easyanticheat|ue4prereq|"
+    r"physx|msvc|oalinst|xnafx|directx|ndp|windowsdesktop|aspnet)",
+    re.I,
+)
+
+
+def _pick_game_exe(folder):
+    """Главный .exe в папке игры: мусор отброшен, самый крупный — первый.
+
+    Возвращает [лучший] (ноль ручных действий); если .exe нет — [].
+    Глубина ≤3, лимит 2000 файлов — без зависаний на огромных деревьях.
+    """
+    folder = Path(folder)
+    exes = []
+    base_depth = len(folder.parts)
+    seen = 0
+    try:
+        for root, dirs, files in os.walk(folder):
+            if len(Path(root).parts) - base_depth >= 3:
+                dirs[:] = []
+                continue
+            dirs[:] = [d for d in dirs
+                       if d not in EXCLUDE_DIRS and not d.startswith(".")]
+            for fn in files:
+                seen += 1
+                if seen > 2000:
+                    break
+                if fn.lower().endswith(".exe"):
+                    exes.append(Path(root) / fn)
+            if seen > 2000:
+                break
+    except (PermissionError, OSError):
+        pass
+    if not exes:
+        return []
+    good = [p for p in exes if not _JUNK_EXE_RE.match(p.name)]
+    pool = good or exes
+
+    def _size(p):
+        try:
+            return p.stat().st_size
+        except OSError:
+            return 0
+
+    pool.sort(key=_size, reverse=True)
+    return [pool[0]]
+
+
 def find_exe(name):
     import sys
+    name = _clean_path_input(name)
+    if not name:
+        return []
     p = Path(name).expanduser()
+    # Относительный путь (games/Portal/Hdbfi.exe, ./game.exe) — пробуем
+    # от текущей папки, прежде чем искать по имени в приоритетных каталогах.
+    if not p.is_absolute() and ("/" in name or name.startswith(".")
+                                or p.suffix.lower() in SUPPORTED_EXT):
+        rel = Path.cwd() / p
+        if rel.exists():
+            p = rel
     if p.is_absolute():
         if p.is_file() and p.suffix.lower() in SUPPORTED_EXT:
             return [p]
+        # Папка игры: главный .exe выбираем сами (без установщиков/редистов)
+        if p.is_dir():
+            return _pick_game_exe(p)
         # без расширения: может быть уже скачанный нативный бинарник
         # (например ~/prism/.../PrismLauncher) — проверяем до перебора .exe
         if not p.suffix:

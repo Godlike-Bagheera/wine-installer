@@ -405,7 +405,7 @@ def cmd_steamfix(name):
     results = find_exe(name)
     if not results:
         err(f"Файл '{name}' не найден.")
-        hint("Укажи имя .exe или путь: steamfix <имя игры>")
+        hint("Укажи имя .exe, полный путь к .exe или папке игры: steamfix <путь>")
         return
     if len(results) > 1:
         for i, r in enumerate(results, 1):
