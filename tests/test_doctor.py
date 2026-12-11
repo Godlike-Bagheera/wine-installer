@@ -82,6 +82,7 @@ check("проблем нет", probs == [])
 check("итог: можно играть", "можно играть" in out)
 check("драйвер показан", "470.256.02" in out)
 check("Vulkan 1.2 -> ветка 1.10.3 объяснена", "1.10.3" in out)
+check("компактный вывод (<= 7 строк)", len([l for l in out.splitlines() if l.strip()]) <= 7)
 
 print("== 2. нет Wine/DXVK, мёртвый DNS -> план ==")
 ms = env_mocks(wine_ok=False, dxvk_ok=False, dns_ok=False)

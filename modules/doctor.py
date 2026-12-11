@@ -1,4 +1,5 @@
 # doctor — единая проверка здоровья: драйвер, Vulkan, диск, сеть, файлы + план.
+# Вывод компактный: GPU / Vulkan / Диск+Сеть / Файлы одной строкой / план.
 import shutil
 import socket
 from modules import debug
@@ -10,7 +11,7 @@ def run_doctor():
                                 ARIA2C_BIN, HOME, WINE_MIRRORS, sha256_for)
     from modules import smooth, prefix, vulkan_probe, netcheck
     problems = []
-    print(f"{BOLD}=== DOCTOR: проверка здоровья лаунчера ==={RESET}")
+    print(f"{BOLD}=== DOCTOR ==={RESET}")
     try:
         gpus = smooth.detect_gpus()
     except Exception as e:
@@ -34,22 +35,23 @@ def run_doctor():
     except Exception as e:
         debug.dbg_exc(e, "doctor/vulkan")
     if api:
-        info(f"Vulkan: API {api[0]}.{api[1]}" + (" — софтверный (llvmpipe)!" if soft else ""))
-        if api < (1, 3):
-            info("Vulkan < 1.3 — DXVK выберет ветку 1.10.3, это нормально")
+        tail = " → DXVK ветка 1.10.3" if api < (1, 3) else ""
+        info(f"Vulkan: API {api[0]}.{api[1]}{tail}"
+             + (" (llvmpipe — рендер на CPU!)" if soft else ""))
     else:
         warn("Vulkan: рабочий ICD не найден")
         problems.append(("нет Vulkan — игры пойдут через wined3d (медленнее)", "vulkan"))
     if soft:
         problems.append(("софтверный Vulkan — рендер на CPU, главная причина лагов", "vulkan"))
+    disk_str = "?"
     try:
         base = WINE_DIR if WINE_DIR.exists() else HOME
         gb = shutil.disk_usage(str(base)).free / 1024 ** 3
         if gb < 2:
-            warn(f"Диск: свободно {gb:.1f} ГБ — мало для закачек")
+            disk_str = f"{gb:.1f} ГБ (мало!)"
             problems.append(("мало свободного места (< 2 ГБ)", "cleanup"))
         else:
-            ok(f"Диск: свободно {gb:.1f} ГБ")
+            disk_str = f"{gb:.1f} ГБ"
     except OSError:
         pass
     net_ok = False
@@ -59,19 +61,22 @@ def run_doctor():
     except Exception:
         pass
     if not net_ok:
-        warn("Сеть: DNS не резолвит github.com — закачки недоступны")
+        net_str = "DNS✗"
         problems.append(("мёртвый DNS / нет сети", "netcheck"))
     else:
+        net_str = "OK"
         try:
             name, url, accept = netcheck._endpoints()[0]
             p_ok, dt, detail = netcheck._probe(url, timeout=8, accept=accept)
             if p_ok:
-                ok(f"Сеть: {name} — OK ({dt:.1f} с)")
+                net_str = f"OK ({dt:.1f} с)"
             else:
-                warn(f"Сеть: {name} — {detail}")
+                net_str = "зеркала✗"
                 problems.append(("зеркала недоступны (прокси?)", "netcheck"))
         except Exception as e:
             debug.dbg_exc(e, "doctor/net")
+    info(f"Диск: {disk_str} | Сеть: {net_str}")
+    wine_mark = "✗"
     if WINE_BIN.exists():
         bad, verified = False, False
         try:
@@ -92,31 +97,21 @@ def run_doctor():
         except OSError:
             bad = True
         if bad:
-            warn("Wine: файл битый/обрезанный")
             problems.append(("Wine битый — перекачать", "update"))
         else:
-            ok("Wine: на месте" + (", SHA-256 совпал" if verified else ""))
+            wine_mark = "✓(sha)" if verified else "✓"
     else:
-        warn("Wine: не скачан")
         problems.append(("Wine нет", "bootstrap"))
-    if DXVK_DIR.exists() and (DXVK_DIR / "x64").exists():
-        ok("DXVK: на месте")
-    else:
-        warn("DXVK: не установлен")
+    dxvk_ok = DXVK_DIR.exists() and (DXVK_DIR / "x64").exists()
+    if not dxvk_ok:
         problems.append(("DXVK нет — D3D пойдёт через OpenGL", "fix dxvk"))
-    if VKD3D_DIR.exists():
-        ok("VKD3D: на месте")
-    else:
-        info("VKD3D: нет (нужен только D3D12-играм)")
-    if ARIA2C_BIN.exists():
-        ok("aria2c: на месте")
-    else:
-        info("aria2c: нет — закачки пойдут Python-загрузчиком")
-    print()
+    vkd3d_mark = "✓" if VKD3D_DIR.exists() else "—"
+    aria_mark = "✓" if ARIA2C_BIN.exists() else "—"
+    info(f"Файлы: Wine {wine_mark}  DXVK {'✓' if dxvk_ok else '✗'}  VKD3D {vkd3d_mark}  aria2c {aria_mark}")
     if problems:
         print(f"{BOLD}План:{RESET}")
         for p, cmd in problems:
             print(f"  • {p} → {cmd}")
     else:
-        ok("Всё выглядит здоровым — можно играть")
+        ok("Всё здорово — можно играть")
     return problems
