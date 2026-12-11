@@ -170,6 +170,24 @@ def cmd_maxfps(arg=""):
     """maxfps — максимум FPS/плавности; повтор той же команды — выкл; maxfps fsr — +FSR."""
     s = load_settings()
     tokens = (arg or "").lower().split()
+    if "bench" in tokens or "замер" in tokens:
+        from modules.bench import run_bench
+        rest = [t for t in tokens if t not in ("bench", "замер")]
+        seconds = 60
+        if rest and rest[-1].isdigit():
+            seconds = int(rest[-1])
+            rest = rest[:-1]
+        name = " ".join(rest)
+        if not name:
+            warn("Использование: maxfps bench <имя.exe> [секунды]")
+            hint("Пример: maxfps bench game.exe 60 — честное сравнение FPS с профилем и без")
+            return True
+        found = find_exe(name)
+        if not found:
+            err(f"Файл '{name}' не найден")
+            return True
+        run_bench(found[0], seconds)
+        return True
     forced_off = any(t in ("off", "выкл", "0") for t in tokens)
     forced_on = any(t in ("on", "вкл", "1") for t in tokens)
     mode = "fsr" if ("fsr" in tokens or "фср" in tokens) else "maxfps"
