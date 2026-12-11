@@ -15,7 +15,7 @@ os.environ["WI_FAKE_HOME"] = "1"
 
 from modules import smooth, state, gamescope, launcher          # noqa: E402
 from modules.commands_extra import cmd_maxfps, MAXFPS_KEYS      # noqa: E402
-from modules.settings import load_settings, save_settings, apply_settings  # noqa: E402
+from modules.settings import load_settings, apply_settings  # noqa: E402
 from modules.config import SETTINGS_FILE                        # noqa: E402
 
 fails = []
