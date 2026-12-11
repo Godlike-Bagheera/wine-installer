@@ -9,7 +9,7 @@ from pathlib import Path
 from modules import debug, state
 from modules.colors import ok, info, err, BOLD, RESET
 from modules.config import (
-    WINE_PREFIX, WINE_BIN, DXVK_DIR, DXVK_OVERRIDES,
+    WINE_PREFIX, WINE_BIN, DXVK_DIR, DXVK_LEGACY_DIR, DXVK_OVERRIDES,
     PREFIXES_DIR, HOME, DEFAULT_PREFIX, VKD3D_DIR, VKD3D_OVERRIDES,
 )
 
@@ -34,7 +34,7 @@ def get_wine_env(use_dxvk=True, exe_path=None):
     prefix = get_prefix_path(exe_path)
     env = os.environ.copy()
     env["WINEPREFIX"] = str(prefix)
-    if use_dxvk and DXVK_DIR.exists() and vulkan_ok():
+    if use_dxvk and (DXVK_DIR.exists() or DXVK_LEGACY_DIR.exists()) and vulkan_ok():
         ov = DXVK_OVERRIDES
         if VKD3D_DIR.exists():
             ov = ov + ";" + VKD3D_OVERRIDES

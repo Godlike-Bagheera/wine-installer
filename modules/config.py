@@ -174,6 +174,9 @@ WINE_BIN = WINE_DIR / "wine.AppImage"
 WINE_ALT_BIN = WINE_DIR / "wine-staging.AppImage"
 RUNEXE = WINE_DIR / "runexe"
 DXVK_DIR = WINE_DIR / "dxvk"
+# Per-game legacy-ветка (Vulkan 1.1/1.2): отдельный кэш, чтобы 1.10.3 и 2.x
+# сосуществовали и игра с legacy не ломала префиксы остальных игр.
+DXVK_LEGACY_DIR = WINE_DIR / "dxvk-legacy"
 # Portable gamescope (AppImage, работает на любом дистрибутиве, без FUSE/root).
 GAMESCOPE_APPIMAGE = WINE_DIR / "gamescope.AppImage"
 GAMESCOPE_OWNER = "pkgforge-dev"

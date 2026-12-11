@@ -102,7 +102,9 @@ def run_doctor():
             wine_mark = "✓(sha)" if verified else "✓"
     else:
         problems.append(("Wine нет", "bootstrap"))
-    dxvk_ok = DXVK_DIR.exists() and (DXVK_DIR / "x64").exists()
+    from modules.config import DXVK_LEGACY_DIR
+    dxvk_ok = ((DXVK_DIR.exists() and (DXVK_DIR / "x64").exists())
+               or (DXVK_LEGACY_DIR.exists() and (DXVK_LEGACY_DIR / "x64").exists()))
     if not dxvk_ok:
         problems.append(("DXVK нет — D3D пойдёт через OpenGL", "fix dxvk"))
     vkd3d_mark = "✓" if VKD3D_DIR.exists() else "—"

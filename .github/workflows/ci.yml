@@ -63,6 +63,7 @@ jobs:
           python tests/test_sha256.py
           python tests/test_autofix_dll.py
           python tests/test_autofix_v2.py
+          python tests/test_dxvk_pergame.py
           python tests/test_mirror_cache.py
           python tests/test_commands_new.py
           python tests/test_maxfps.py

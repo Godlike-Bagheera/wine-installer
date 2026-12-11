@@ -124,20 +124,25 @@ check("_has_fixes(legacy-only)", autofix._has_fixes(
 exe_leg = make_exe("leggame.exe")
 legacy_plan = {"verbs": [], "dxvk_off": False, "wine_alt": False, "sync_off": False,
                "dxvk_legacy": True, "hints": []}
-with mock.patch.object(wine_mod, "cmd_dxvk") as cd, \
+with mock.patch.object(wine_mod, "download_dxvk", return_value=True) as dd, \
+     mock.patch.object(wine_mod, "cmd_dxvk") as cd, \
      mock.patch.object(winetricks, "download_winetricks") as dw, \
      redirect_stdout(io.StringIO()):
     ok_apply = autofix.apply_plan(exe_leg, legacy_plan)
 check("apply_plan(legacy) -> True", ok_apply is True)
-check("cmd_dxvk вызван с legacy", cd.call_count == 1 and cd.call_args.args == ("legacy",))
+check("legacy качается per-game (legacy=True)",
+      dd.call_count == 1 and dd.call_args.kwargs.get("legacy") is True)
+check("глобальная ветка НЕ переключается (cmd_dxvk не зван)", not cd.called)
 check("winetricks не трогали (verbs пуст)", not dw.called)
 check("dxvk_legacy сохранён per-exe", autofix.get_fixes(exe_leg).get("dxvk_legacy") is True)
 check("dxvk_off не включён", not autofix.get_fixes(exe_leg).get("dxvk_off"))
 exe_off = make_exe("offgame.exe")
-with mock.patch.object(wine_mod, "cmd_dxvk") as cd, redirect_stdout(io.StringIO()):
+with mock.patch.object(wine_mod, "cmd_dxvk") as cd, \
+     mock.patch.object(wine_mod, "download_dxvk") as dd, redirect_stdout(io.StringIO()):
     autofix.apply_plan(exe_off, {"verbs": [], "dxvk_off": True, "wine_alt": False,
                                  "sync_off": False, "dxvk_legacy": False, "hints": []})
 check("dxvk_off: cmd_dxvk НЕ вызывается", not cd.called)
+check("dxvk_off: legacy-кэш НЕ качается", not dd.called)
 check("dxvk_off сохранён", autofix.get_fixes(exe_off).get("dxvk_off") is True)
 
 print("== 5. Unity Player.log: свежий + подмешивание verbs ==")

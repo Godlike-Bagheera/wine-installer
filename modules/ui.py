@@ -10,7 +10,7 @@ from modules.colors import (
     CYAN, BOLD, GREEN, YELLOW, BLUE, RESET,
 )
 from modules.config import (
-    HOME, WINE_BIN, WINE_PREFIX, DXVK_DIR, WINETRICKS_BIN, ARIA2C_BIN,
+    HOME, WINE_BIN, WINE_PREFIX, DXVK_DIR, DXVK_LEGACY_DIR, WINETRICKS_BIN, ARIA2C_BIN,
     DEBUG_LOG, EXPECTED_COMMANDS, CURRENT_VERSION,
 )
 from modules.settings import (
@@ -232,15 +232,14 @@ COMMAND_REGISTRY = {
     "gamestatus": lambda a="": cmd_game_status(),
     "состояниеигр": lambda a="": cmd_game_status(),
     "статусигр": lambda a="": cmd_game_status(),
-    "dxvk": lambda a="": _cmd_dxvk(),
     "vkd3d": lambda a="": _cmd_vkd3d(), "d3d12": lambda a="": _cmd_vkd3d(),
     "quiet": lambda a="": _cmd_quiet(), "тихо": lambda a="": _cmd_quiet(),
 }
 
 
-def _cmd_dxvk():
+def _cmd_dxvk(a=""):
     from modules.wine import cmd_dxvk
-    cmd_dxvk()
+    cmd_dxvk(a)
 
 
 def _cmd_vkd3d():
@@ -342,6 +341,7 @@ ARGS_COMMANDS = {
     "smooth": cmd_smooth, "плавно": cmd_smooth,
     "torrent": _cmd_torrent, "торрент": _cmd_torrent,
     "hud": _cmd_hud, "mangohud": _cmd_hud,
+    "dxvk": _cmd_dxvk,
     "maxfps": _cmd_maxfps, "turbo": _cmd_maxfps, "макс": _cmd_maxfps, "максимум": _cmd_maxfps,
     "fps": _cmd_maxfps, "фпс": _cmd_maxfps,
 }
@@ -365,12 +365,18 @@ def resolve_command(low):
     nospace = low.replace(" ", "")
     for key in ("остановитьигру", "стопигра", "ждатьигру"):
         if nospace.startswith(key) and len(nospace) > len(key):
-            idx = low.find(key)
-            tail = low[idx + len(key):]
-            if tail.startswith(" "):
-                tail = tail[1:]
-            else:
-                tail = tail.strip()
+            # Ключ может быть написан с пробелами внутри («остановить игру X»):
+            # low.find(key) тогда -1 и хвост резался посреди слова. Считаем,
+            # сколько символов исходной строки съедают len(key) не-пробелов.
+            consumed = 0
+            seen = 0
+            for ch in low:
+                if seen == len(key):
+                    break
+                consumed += 1
+                if ch != " ":
+                    seen += 1
+            tail = low[consumed:].strip()
             return ARGS_COMMANDS[key], tail
     return None, None
 
@@ -458,7 +464,7 @@ def print_diagnostics():
     items = [
         ("Wine AppImage", WINE_BIN.exists(),
          f"{WINE_BIN.stat().st_size//1024//1024 if WINE_BIN.exists() else 0} МБ"),
-        ("DXVK", DXVK_DIR.exists(), ""),
+        ("DXVK", DXVK_DIR.exists() or DXVK_LEGACY_DIR.exists(), ""),
         ("Префикс", (WINE_PREFIX / "drive_c").exists(), ""),
         ("winetricks", WINETRICKS_BIN.exists(),
          f"{WINETRICKS_BIN.stat().st_size//1024 if WINETRICKS_BIN.exists() else 0} КБ"),

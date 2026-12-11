@@ -613,6 +613,7 @@ def launch(path, engine=None):
     from modules import autofix
     fixes = autofix.get_fixes(path)
     dxvk_off = bool(fixes.get("dxvk_off"))
+    dxvk_legacy = bool(fixes.get("dxvk_legacy")) and not dxvk_off
     wine_alt = bool(fixes.get("wine_alt"))
     sync_off = bool(fixes.get("sync_off"))
     maxfps_off = bool(fixes.get("maxfps_off"))
@@ -621,14 +622,23 @@ def launch(path, engine=None):
     launch_problems = []
     if not dxvk_off:
         _s32_ok = (Path(prefix) / "drive_c" / "windows" / "system32").exists()
-        if not DXVK_DIR.exists():
-            # Первый запуск игры: DXVK раньше сам не скачивался вообще.
+        if dxvk_legacy:
+            # Per-game legacy: этой игре — DXVK 1.10.3 в её префикс;
+            # глобальная ветка и другие игры не меняются.
             from modules.wine import download_dxvk
-            if not download_dxvk():
-                launch_problems.append("DXVK не скачался — игра пойдёт через wined3d (медленнее)")
-        if DXVK_DIR.exists() and _s32_ok:
-            if not install_dxvk_to_wine(exe_path=path):
-                launch_problems.append("DXVK не установился в префикс — игра пойдёт через wined3d (медленнее)")
+            if not download_dxvk(silent=True, legacy=True):
+                launch_problems.append("DXVK legacy 1.10.3 не скачался — игра пойдёт через wined3d (медленнее)")
+            elif _s32_ok and not install_dxvk_to_wine(exe_path=path, legacy=True):
+                launch_problems.append("DXVK legacy не установился в префикс — игра пойдёт через wined3d (медленнее)")
+        else:
+            if not DXVK_DIR.exists():
+                # Первый запуск игры: DXVK раньше сам не скачивался вообще.
+                from modules.wine import download_dxvk
+                if not download_dxvk():
+                    launch_problems.append("DXVK не скачался — игра пойдёт через wined3d (медленнее)")
+            if DXVK_DIR.exists() and _s32_ok:
+                if not install_dxvk_to_wine(exe_path=path):
+                    launch_problems.append("DXVK не установился в префикс — игра пойдёт через wined3d (медленнее)")
     # D3D12: авто-определение по импортам .exe -> VKD3D-Proton.
     # Fallback (парсинг не удался) — ставим и DXVK, и VKD3D (безопасно).
     try:
@@ -653,6 +663,8 @@ def launch(path, engine=None):
             print(f"  • {_pb}")
     if dxvk_off:
         info("DXVK отключён для этой игры (автофикс: нет Vulkan)")
+    elif dxvk_legacy:
+        info("DXVK legacy 1.10.3 для этой игры (автофикс: Vulkan 1.1/1.2)")
     if wine_alt:
         info(f"Wine Staging для этой игры (автофикс: page fault): {WINE_ALT_BIN.name}")
     print()

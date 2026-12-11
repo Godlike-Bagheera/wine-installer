@@ -212,8 +212,10 @@ def apply_plan(exe_path, plan):
     if plan.get("dxvk_legacy"):
         try:
             from modules import wine as wine_mod
-            ok("Vulkan 1.1/1.2 — переключаю DXVK на legacy-ветку 1.10.3 (вместо отключения)")
-            wine_mod.cmd_dxvk("legacy")
+            ok("Vulkan 1.1/1.2 — этой игре поставлю DXVK legacy 1.10.3 (глобальная ветка не меняется)")
+            # Per-game: качаем legacy-кэш, DLL в префикс поставит launcher.
+            # Не cmd_dxvk("legacy"): он переключает ветку ГЛОБАЛЬНО для всех игр.
+            wine_mod.download_dxvk(silent=True, legacy=True)
         except Exception as e:
             debug.dbg_exc(e, "autofix/dxvk-legacy")
     if plan.get("dxvk_off"):

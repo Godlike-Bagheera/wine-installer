@@ -39,14 +39,23 @@ def create_runexe():
     ok("Создан runexe")
 
 
-def download_dxvk(silent=False):
-    if DXVK_DIR.exists() and (DXVK_DIR / "x64").exists():
+def download_dxvk(silent=False, legacy=None):
+    """legacy=True — per-game ветка 1.10.3 в отдельный кэш DXVK_LEGACY_DIR.
+
+    Глобальную ветку (DXVK_DIR + настройку dxvk_legacy) не трогает: DLL
+    ставятся в префикс конкретной игры, остальные игры живут как жили.
+    """
+    from modules.config import DXVK_LEGACY_DIR
+    target = DXVK_LEGACY_DIR if legacy is True else DXVK_DIR
+    if target.exists() and (target / "x64").exists():
         return True
     if not silent:
         info("Скачиваю DXVK...\n")
-    dxvk_archive = WINE_DIR / "dxvk.tar.gz"
+    # Отдельный архив: недокачанный архив ДРУГОЙ ветки нельзя «докачивать»
+    # по Range — получился бы битый гибрид (та же ловушка, что и с версиями).
+    dxvk_archive = WINE_DIR / ("dxvk-legacy.tar.gz" if legacy is True else "dxvk.tar.gz")
     success = False
-    versions = list(DXVK_VERSIONS)
+    versions = [DXVK_LEGACY_VERSION] if legacy is True else list(DXVK_VERSIONS)
     # Vulkan < 1.3 (старый Mesa): DXVK 2.x упадёт на vkCreateInstance —
     # сначала пробуем совместимую ветку 1.10.3 (Vulkan 1.1).
     from modules import prefix
@@ -56,7 +65,10 @@ def download_dxvk(silent=False):
             warn(f"Vulkan {api[0]}.{api[1]} слишком стар для DXVK (нужен ≥ 1.1) — "
                  "пропускаю DXVK, игра пойдёт через wined3d/OpenGL")
         return False
-    if prefix.dxvk_legacy_needed():
+    if legacy is True:
+        if not silent:
+            info(f"DXVK {DXVK_LEGACY_VERSION} (legacy) — ветка для этой игры, глобальную не меняю")
+    elif prefix.dxvk_legacy_needed():
         versions.insert(0, DXVK_LEGACY_VERSION)
         if not silent:
             v = prefix.vulkan_api_version()
@@ -83,14 +95,15 @@ def download_dxvk(silent=False):
         net.safe_extract_tar(dxvk_archive, WINE_DIR)
         want = f"dxvk-{version.lstrip('v')}"
         dirs = [d for d in WINE_DIR.iterdir()
-                if d.is_dir() and d.name.startswith("dxvk-") and d.name != "dxvk"]
+                if d.is_dir() and d.name.startswith("dxvk-")
+                and d.name not in ("dxvk", "dxvk-legacy")]
         # Сначала точное совпадение с версией архива: leftover от прошлой
         # неудачной попытки не должен перетереть свежую распаковку.
         dirs.sort(key=lambda d: (d.name != want, d.name))
         for d in dirs:
-            if DXVK_DIR.exists():
-                shutil.rmtree(DXVK_DIR)
-            d.rename(DXVK_DIR)
+            if target.exists():
+                shutil.rmtree(target)
+            d.rename(target)
             break
         try:
             dxvk_archive.unlink()
@@ -108,9 +121,10 @@ def download_dxvk(silent=False):
         return False
 
 
-def _dxvk_branch_tag():
-    """Метка ветки установленного DXVK: legacy (есть setup_dxvk.sh) / modern."""
-    return "legacy" if (DXVK_DIR / "setup_dxvk.sh").exists() else "modern"
+def _dxvk_branch_tag(directory=None):
+    """Метка ветки DXVK-кэша: legacy (есть setup_dxvk.sh) / modern."""
+    d = Path(directory) if directory is not None else DXVK_DIR
+    return "legacy" if (d / "setup_dxvk.sh").exists() else "modern"
 
 
 def reset_dxvk_markers():
@@ -194,20 +208,24 @@ def _dxvk_ensure_registry(prefix):
     return _dxvk_registry_activate(prefix, wb)
 
 
-def install_dxvk_to_wine(exe_path=None):
+def install_dxvk_to_wine(exe_path=None, legacy=False):
     """Ставит DXVK DLL в префикс.
 
     exe_path=None        → дефолтный префикс (WINE_PREFIX).
     exe_path=<Path>      → per-game «бутылка» (при USE_PER_GAME_PREFIX=True).
+    legacy=True          → DLL из legacy-кэша (DXVK_LEGACY_DIR, 1.10.3):
+                           ветка живёт В ПРЕФИКСЕ игры, другие игры не трогает.
     """
     from modules.prefix import get_prefix_path
+    from modules.config import DXVK_LEGACY_DIR
+    source = DXVK_LEGACY_DIR if legacy else DXVK_DIR
     prefix = get_prefix_path(exe_path)
     system32 = prefix / "drive_c" / "windows" / "system32"
     syswow64 = prefix / "drive_c" / "windows" / "syswow64"
-    if not system32.exists() or not DXVK_DIR.exists():
+    if not system32.exists() or not source.exists():
         return False
     marker = prefix / ".dxvk_installed"
-    want_marker = f"{DXVK_DIR}:{_dxvk_branch_tag()}"
+    want_marker = f"{source}:{_dxvk_branch_tag(source)}"
     if marker.exists():
         try:
             if marker.read_text(encoding="utf-8").strip() == want_marker:
@@ -219,8 +237,8 @@ def install_dxvk_to_wine(exe_path=None):
             debug.dbg_exc(e, "wine")
     try:
         is_64bit = syswow64.exists()
-        x64 = DXVK_DIR / "x64"
-        x32 = DXVK_DIR / "x32"
+        x64 = source / "x64"
+        x32 = source / "x32"
         if is_64bit:
             if x64.exists():
                 for dll in x64.glob("*.dll"):
