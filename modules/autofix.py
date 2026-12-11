@@ -1,8 +1,11 @@
-"""Автопочинка игр по логу краша: DLL/winetricks, отключение DXVK, Wine staging.
+"""Автопочинка игр по логу краша: DLL/winetricks, DXVK off/legacy, Wine staging.
 
-План строится из лога (RULES), хранится per-exe в WINE_DIR/gamefixes.json и
-применяется при следующем запуске (launcher.launch читает get_fixes). Один
-автоперезапуск на exe за сессию (try_autofix/_retried) — без вечных циклов.
+План строится из лога (RULES + Unity swapchain-хвост + Player.log игры),
+хранится per-exe в WINE_DIR/gamefixes.json и применяется при следующем
+запуске (launcher.launch читает get_fixes). Один автоперезапуск на exe за
+сессию (try_autofix/_retried) + персистентный счётчик autofix_tries (максимум
+3 попытки на игру) — без вечных циклов. Подсказки plan["hints"] (steamfix)
+печатаются, но НЕ применяются автоматически.
 """
 import re
 import json
@@ -24,6 +27,9 @@ RULES = [
     (re.compile(r"msvcp120|msvcr120", re.I),                    ("verbs", ["vcrun2013"])),
     (re.compile(r"msvcp100|msvcr100", re.I),                    ("verbs", ["vcrun2010"])),
     (re.compile(r"xaudio2_\d+\.dll", re.I),                     ("verbs", ["xact"])),
+    (re.compile(r"xinput(?:1_[34]|9_1_0)\.dll", re.I),           ("verbs", ["xinput"])),
+    (re.compile(r"concrt140|vcomp140|vcruntime140_1", re.I),      ("verbs", ["vcrun2019"])),
+    (re.compile(r"x3daudio1_\d+\.dll", re.I),                   ("verbs", ["xact"])),
     (re.compile(r"OpenAL32\.dll", re.I),                        ("verbs", ["openal"])),
     (re.compile(r"quartz\.dll", re.I),                          ("verbs", ["quartz"])),
     (re.compile(r"mfplat|mfreadwrite|mferror|media foundation", re.I), ("verbs", ["mf"])),
@@ -35,6 +41,43 @@ RULES = [
 ]
 
 _retried = set()
+
+# Сколько раз ВСЕГО (персистентно, между сессиями) пробуем автофикс одной игры.
+AUTOFIX_MAX_TRIES = 3
+
+_SWAPCHAIN_RX = re.compile(r"swapchain", re.I)
+_STEAM_DLL_RX = re.compile(r"steam_api(?:64)?\.dll", re.I)
+_ERR_CTX_RX = re.compile(r"import_dll|not found|missing|failed|fail|error|err:", re.I)
+_UNITY_TAIL_LINES = 15
+
+
+def unity_swapchain_crash(text):
+    """Unity-краш сразу после создания D3D11/DXGI swapchain.
+
+    Признак: swapchain есть в логе И в последних ~15 строках — лог обрывается
+    на warn-строках DXVK, игра умерла до первого кадра. Healthy-лог (swapchain
+    в начале, дальше много строк работы) — False.
+    """
+    if not text or not _SWAPCHAIN_RX.search(text):
+        return False
+    lines = [ln for ln in text.splitlines() if ln.strip()]
+    tail = lines[-_UNITY_TAIL_LINES:]
+    return any(_SWAPCHAIN_RX.search(ln) for ln in tail)
+
+
+def unity_player_log(exe_path):
+    """Свежий Unity Player.log в префиксе игры (LocalLow/<Company>/<Game>) или None."""
+    try:
+        from modules import prefix
+        pref = Path(prefix.get_prefix_path(exe_path))
+        logs = [p for p in (pref / "drive_c" / "users").glob("*/AppData/LocalLow/*/*/Player.log")
+                if p.is_file()]
+        if not logs:
+            return None
+        return max(logs, key=lambda p: p.stat().st_mtime)
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/unity-player-log")
+        return None
 
 
 def _load_all():
@@ -63,7 +106,8 @@ def get_fixes(exe_path):
 
 def plan_from_log(log_path):
     """План фиксов по тексту лога: {verbs:[...], dxvk_off, wine_alt}."""
-    plan = {"verbs": [], "dxvk_off": False, "wine_alt": False, "sync_off": False}
+    plan = {"verbs": [], "dxvk_off": False, "wine_alt": False, "sync_off": False,
+            "dxvk_legacy": False, "hints": []}
     try:
         p = Path(log_path)
         if not p.exists():
@@ -80,17 +124,42 @@ def plan_from_log(log_path):
                 if v not in plan["verbs"]:
                     plan["verbs"].append(v)
         elif action[0] == "dxvk_off":
-            plan["dxvk_off"] = True
+            # Vulkan 1.1/1.2 жив, но DXVK 2.x на нём падает -> legacy-ветка
+            # 1.10.3 вместо полного отключения. Версия None/1.0/1.3+ -> off.
+            api = None
+            try:
+                from modules import prefix
+                api = prefix.vulkan_api_version()
+            except Exception as e:
+                debug.dbg_exc(e, "autofix/vulkan-api")
+            if api is not None and (1, 1) <= api < (1, 3):
+                plan["dxvk_legacy"] = True
+            else:
+                plan["dxvk_off"] = True
         elif action[0] == "wine_alt":
             plan["wine_alt"] = True
         elif action[0] == "sync_off":
             plan["sync_off"] = True
+    if unity_swapchain_crash(text):
+        # Unity умирает сразу после swapchain — обычно не хватает
+        # d3dcompiler_47 / свежего VC++ runtime.
+        for v in ("d3dcompiler_47", "vcrun2019"):
+            if v not in plan["verbs"]:
+                plan["verbs"].append(v)
+    for ln in text.splitlines():
+        if _STEAM_DLL_RX.search(ln) and _ERR_CTX_RX.search(ln):
+            plan["hints"].append(
+                "В логе не хватает steam_api.dll/steam_api64.dll — введи: steamfix <игра> "
+                "(Goldberg скачается сам)")
+            break
     return plan
 
 
 def _has_fixes(plan):
+    # hints НЕ считаются фиксом: подсказка печатается, но не плодит перезапуски.
     return bool(plan and (plan.get("verbs") or plan.get("dxvk_off")
-                          or plan.get("wine_alt") or plan.get("sync_off")))
+                          or plan.get("wine_alt") or plan.get("sync_off")
+                          or plan.get("dxvk_legacy")))
 
 
 def apply_plan(exe_path, plan):
@@ -111,6 +180,7 @@ def apply_plan(exe_path, plan):
     cur["dxvk_off"] = bool(cur.get("dxvk_off")) or bool(plan.get("dxvk_off"))
     cur["wine_alt"] = bool(cur.get("wine_alt")) or bool(plan.get("wine_alt"))
     cur["sync_off"] = bool(cur.get("sync_off")) or bool(plan.get("sync_off"))
+    cur["dxvk_legacy"] = bool(cur.get("dxvk_legacy")) or bool(plan.get("dxvk_legacy"))
     data[key] = cur
     _save_all(data)
     if plan.get("verbs"):
@@ -139,6 +209,13 @@ def apply_plan(exe_path, plan):
                     warn("Wine Staging не скачан — фоллбэк недоступен")
         except Exception as e:
             debug.dbg_exc(e, "autofix/wine_alt")
+    if plan.get("dxvk_legacy"):
+        try:
+            from modules import wine as wine_mod
+            ok("Vulkan 1.1/1.2 — переключаю DXVK на legacy-ветку 1.10.3 (вместо отключения)")
+            wine_mod.cmd_dxvk("legacy")
+        except Exception as e:
+            debug.dbg_exc(e, "autofix/dxvk-legacy")
     if plan.get("dxvk_off"):
         ok("DXVK будет отключён для этой игры (нет Vulkan)")
     if plan.get("sync_off"):
@@ -185,16 +262,76 @@ def try_maxfps_rollback(exe_path, log_path, rc):
         return False
 
 
+def _tries_count(exe_path):
+    """Персистентный счётчик применений автофикса для игры (0 по умолчанию)."""
+    try:
+        return int(get_fixes(exe_path).get("autofix_tries", 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _bump_tries(exe_path):
+    key = str(exe_path)
+    data = _load_all()
+    cur = data.get(key, {})
+    cur["autofix_tries"] = _tries_count(exe_path) + 1
+    data[key] = cur
+    _save_all(data)
+
+
+def _print_plan(plan):
+    """Короткий план по-русски перед применением — видно, что будет сделано."""
+    parts = []
+    if plan.get("verbs"):
+        parts.append("winetricks: " + ", ".join(plan["verbs"]))
+    if plan.get("dxvk_legacy"):
+        parts.append("DXVK legacy 1.10.3 (Vulkan 1.1/1.2)")
+    if plan.get("dxvk_off"):
+        parts.append("DXVK off (wined3d/OpenGL)")
+    if plan.get("wine_alt"):
+        parts.append("Wine Staging")
+    if plan.get("sync_off"):
+        parts.append("esync/fsync off")
+    info("План автофикса: " + "; ".join(parts))
+
+
 def try_autofix(exe_path, log_path):
-    """Один автоперезапуск на exe за сессию: применяет план и перезапускает."""
+    """Один автоперезапуск на exe за сессию: применяет план и перезапускает.
+
+    Анти-цикл: персистентный счётчик autofix_tries в gamefixes.json — после
+    AUTOFIX_MAX_TRIES попыток для одной игры автофикс больше не применяется.
+    """
     key = str(exe_path)
     if key in _retried:
         return False
     plan = plan_from_log(log_path)
+    # Unity: настоящая причина краша часто в Player.log игры, а не в stdout Wine.
+    try:
+        plog = unity_player_log(exe_path)
+        if plog is not None:
+            pplan = plan_from_log(plog)
+            for v in pplan.get("verbs", []):
+                if v not in plan["verbs"]:
+                    plan["verbs"].append(v)
+            for h in pplan.get("hints", []):
+                if h not in plan["hints"]:
+                    plan["hints"].append(h)
+            plan["hints"].append(f"Unity Player.log (причина краша игры): {plog}")
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/player-log")
+    for h in plan.get("hints", []):
+        hint(h)
     if not _has_fixes(plan):
         return False
+    tries = _tries_count(exe_path)
+    if tries >= AUTOFIX_MAX_TRIES:
+        warn(f"Автофикс '{Path(exe_path).stem}': уже {tries} попытки — нужен ручной разбор.")
+        hint(f"Лог: {log_path}")
+        return False
     _retried.add(key)
+    _bump_tries(exe_path)
     fix(f"Автофикс по логу: {Path(log_path).name}")
+    _print_plan(plan)
     apply_plan(exe_path, plan)
     try:
         from modules import launcher

@@ -277,7 +277,9 @@ def _cmd_autofix(a=""):
     log_path = logs[0]
     info(f"План автофикса по логу: {log_path}")
     plan = autofix.plan_from_log(log_path)
-    if not (plan.get("verbs") or plan.get("dxvk_off") or plan.get("wine_alt")):
+    for h in plan.get("hints", []):
+        hint(h)
+    if not autofix._has_fixes(plan):
         ok("В логе нет известных проблем — автофикс не требуется.")
         return
     autofix.apply_plan(exe, plan)
