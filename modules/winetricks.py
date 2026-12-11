@@ -50,9 +50,17 @@ NOISY_PATTERNS = (
 )
 
 
+_CRITICAL_RE = re.compile(
+    r"Unhandled exception|page fault|Backtrace|failed to create|"
+    r"vkCreateInstance|cannot find|fatal error|not found", re.I)
+
+
 def filter_line(line):
     from modules import state
     if not state.QUIET_MODE:
+        return line
+    # Важные строки о падении не прячем даже в тихом режиме.
+    if _CRITICAL_RE.search(line):
         return line
     for p in NOISY_PATTERNS:
         if p in line:

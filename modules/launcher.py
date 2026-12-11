@@ -377,7 +377,7 @@ def _tts_say(text):
         subprocess.Popen([spd, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
         debug.dbg_exc(e, "launcher")
-def _build_cmd(path, use_gm, wine_bin=None):
+def _build_cmd(path, use_gm, wine_bin=None, allow_gamescope=True):
     wb = str(wine_bin or WINE_BIN)
     suffix = path.suffix.lower()
     if suffix == ".lnk":
@@ -390,11 +390,11 @@ def _build_cmd(path, use_gm, wine_bin=None):
     if use_gm:
         base_cmd = ["gamemoderun"] + base_cmd
 
-    if state.USE_GAMESCOPE:
+    if state.USE_GAMESCOPE and allow_gamescope:
         from modules import gamescope as gs_mod
         gs = gs_mod.find_gamescope()
         if not gs:
-            gs = gs_mod.download_gamescope(silent=True)
+            gs = gs_mod.download_gamescope(silent=False)
         if gs:
             fsr = getattr(state, "USE_GAMESCOPE_FSR", False)
             tearing = bool(getattr(state, "MAXFPS_MODE", "")) and gs_mod.supports_flag(gs)
@@ -404,6 +404,31 @@ def _build_cmd(path, use_gm, wine_bin=None):
             hint(gs_mod.admin_hint())
 
     return base_cmd
+
+
+def _wait_early(proc, seconds=2.0):
+    """Код возврата, если процесс умер за первые секунды; None — ещё жив."""
+    try:
+        return proc.wait(timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def _drain_and_close(proc, logf):
+    """Дочитывает вывод умершего процесса в лог и закрывает файл."""
+    try:
+        if proc.stdout is not None:
+            for line in proc.stdout:
+                try:
+                    logf.write(line)
+                except (OSError, ValueError):
+                    break
+    except Exception as e:
+        debug.dbg_exc(e, "launch/drain")
+    try:
+        logf.close()
+    except Exception:
+        pass
 
 
 def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
@@ -425,6 +450,10 @@ def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
         warn(f"Игра '{name}' завершилась за {duration:.1f} с — похоже, упала "
              f"(код {rc}).")
         hint(f"Лог: {log_path}")
+        try:
+            show_log(log_path, lines=30)
+        except Exception as e:
+            debug.dbg_exc(e, "finalize/show_log")
         _tts_say(f"{path.stem} завершилась с ошибкой")
         if getattr(state, "AUTOFIX_GAMES", False):
             try:
@@ -580,8 +609,17 @@ def launch(path, engine=None):
     wine_alt = bool(fixes.get("wine_alt"))
     sync_off = bool(fixes.get("sync_off"))
     prefix = get_wine_env(exe_path=path)["WINEPREFIX"]
-    if not dxvk_off and DXVK_DIR.exists() and (Path(prefix) / "drive_c" / "windows" / "system32").exists():
-        install_dxvk_to_wine(exe_path=path)
+    launch_problems = []
+    if not dxvk_off:
+        _s32_ok = (Path(prefix) / "drive_c" / "windows" / "system32").exists()
+        if not DXVK_DIR.exists():
+            # Первый запуск игры: DXVK раньше сам не скачивался вообще.
+            from modules.wine import download_dxvk
+            if not download_dxvk():
+                launch_problems.append("DXVK не скачался — игра пойдёт через wined3d (медленнее)")
+        if DXVK_DIR.exists() and _s32_ok:
+            if not install_dxvk_to_wine(exe_path=path):
+                launch_problems.append("DXVK не установился в префикс — игра пойдёт через wined3d (медленнее)")
     # D3D12: авто-определение по импортам .exe -> VKD3D-Proton.
     # Fallback (парсинг не удался) — ставим и DXVK, и VKD3D (безопасно).
     try:
@@ -593,11 +631,17 @@ def launch(path, engine=None):
         s32 = Path(prefix) / "drive_c" / "windows" / "system32"
         if want_vkd3d and s32.exists():
             if not VKD3D_DIR.exists():
-                download_vkd3d(silent=True)
+                if not download_vkd3d():
+                    launch_problems.append("VKD3D не скачался — D3D12-игра может не запуститься")
             if VKD3D_DIR.exists():
-                install_vkd3d_to_wine(exe_path=path)
+                if not install_vkd3d_to_wine(exe_path=path):
+                    launch_problems.append("VKD3D не установился в префикс — D3D12 может не заработать")
     except Exception as e:
         debug.dbg_exc(e, "launch/vkd3d-detect")
+    if launch_problems:
+        warn("Что не получилось подготовить:")
+        for _pb in launch_problems:
+            print(f"  • {_pb}")
     if dxvk_off:
         info("DXVK отключён для этой игры (автофикс: нет Vulkan)")
     if wine_alt:
@@ -633,6 +677,43 @@ def launch(path, engine=None):
         except Exception as e:
             debug.dbg_exc(e, "launcher")
         update_history(path, status="crash", duration=time.time() - start_time)
+        return
+    # Ранняя проверка: процесс мог умереть за доли секунды (gamescope,
+    # отсутствующая DLL). Не рапортуем «запущена», пока не убедились.
+    used_gs = bool(state.USE_GAMESCOPE) and cmd and "gamescope" in str(cmd[0]).lower()
+    early_rc = _wait_early(proc)
+    if early_rc is not None and used_gs:
+        _drain_and_close(proc, logf)
+        warn(f"gamescope умер сразу (код {early_rc}) — один повтор БЕЗ gamescope.")
+        cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None),
+                         allow_gamescope=False)
+        start_time = time.time()
+        try:
+            logf = open(log_path, "w", encoding="utf-8", errors="replace")
+            proc = subprocess.Popen(
+                cmd, cwd=str(path.parent), env=wine_env,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, bufsize=1, encoding="utf-8", errors="replace",
+            )
+        except Exception as e:
+            debug.dbg_exc(e, "launch/retry-Popen")
+            err(f"Ошибка запуска без gamescope: {e}")
+            post_launch()
+            update_history(path, status="crash", duration=time.time() - start_time)
+            return
+        early_rc = _wait_early(proc)
+    if early_rc is not None:
+        _drain_and_close(proc, logf)
+        post_launch()
+        err(f"Игра '{path.stem}' завершилась сразу (код {early_rc}).")
+        show_log(log_path, lines=30)
+        update_history(path, status="crash", duration=time.time() - start_time)
+        if getattr(state, "AUTOFIX_GAMES", False):
+            try:
+                from modules import autofix
+                autofix.try_autofix(path, log_path)
+            except Exception as e:
+                debug.dbg_exc(e, "launch/early-autofix")
         return
     if proc.stdout is None:
         # крайне маловероятно; фиксируем как обычный фоновый процесс без лога
