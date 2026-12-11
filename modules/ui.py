@@ -46,9 +46,7 @@ from modules.netcheck import cmd_netcheck
 from modules import autofix
 from modules import torrent as torrent_mod
 from modules.prefix import get_wine_env
-from modules.wine import (
-    download_wine, download_dxvk, create_runexe,
-)
+from modules.wine import create_runexe
 from modules.debug import rotate_old_logs
 from modules.art import print_art
 from modules.config import ARIA2C_MIRRORS, MIN_ARIA2C_SIZE, BIN_DIR
