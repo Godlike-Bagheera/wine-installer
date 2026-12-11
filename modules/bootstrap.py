@@ -1,8 +1,7 @@
 # Единый бутстрап: докачка Wine/DXVK/VKD3D при первом старте, без блокировки.
 import os
 import socket
-from modules import debug
-from modules.colors import ok, info, warn, hint
+from modules.colors import ok, warn, hint
 
 
 def _network_ok():
