@@ -47,6 +47,7 @@ calls = []
 
 def fake_download(mirrors, dest, label, **kw):
     calls.append((label, Path(dest).name))
+    Path(dest).parent.mkdir(parents=True, exist_ok=True)
     Path(dest).write_bytes(b"fake-archive")
     return True
 
@@ -200,9 +201,11 @@ check("launcher ставит legacy в префикс игры",
       ins.called and ins.call_args.kwargs.get("legacy") is True)
 check("строка про legacy показана", "DXVK legacy 1.10.3 для этой игры" in out)
 dd, ins, out = run_launch({})
+# DXVK_DIR к этому моменту уже есть (секция 1) — launcher берёт его из кэша:
+# скачивание не нужно, установка идёт ОБЫЧНЫМ путём, без legacy.
 check("без флага — обычный путь (legacy не зван)",
-      dd.called and dd.call_args.kwargs.get("legacy") is None
-      and (not ins.called or ins.call_args.kwargs.get("legacy") is None))
+      (not dd.called or dd.call_args.kwargs.get("legacy") is None)
+      and ins.called and ins.call_args.kwargs.get("legacy") is None)
 dd, ins, out = run_launch({"dxvk_off": True, "dxvk_legacy": True})
 check("dxvk_off важнее legacy: ничего не качается", not dd.called and not ins.called)
 check("показано отключение DXVK", "DXVK отключён для этой игры" in out)
