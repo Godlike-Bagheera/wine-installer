@@ -74,9 +74,19 @@ print("== 4. install_fabric_profile регистрирует ==")
 g2 = tmp / "g2"
 g2.mkdir()
 prof = {"id": vid, "mainClass": "KnotClient", "libraries": []}
-with mock.patch.object(mc, "_http_get_json", return_value=prof), \
+_urls = []
+
+
+def _cap_json(url, **kw):
+    _urls.append(url)
+    return prof
+
+
+with mock.patch.object(mc, "_http_get_json", side_effect=_cap_json), \
      mock.patch.object(mc, "_download_lib", return_value=True):
     r = mc.install_fabric_profile(g2, "1.20.1", "0.16.9")
+check("Fabric URL: /profile/json (реальный API отдаёт 404 без /json)",
+      _urls and _urls[0].endswith("/profile/json"))
 lp2 = json.loads((g2 / "launcher_profiles.json").read_text())
 check("установлен", r is True)
 check("профиль зарегистрирован", vid in lp2["profiles"])

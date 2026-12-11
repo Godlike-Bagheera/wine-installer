@@ -930,7 +930,7 @@ def install_fabric_profile(game_dir, mc_version, loader_version):
     prof_path = vdir / f"{version_id}.json"
     try:
         profile = _http_get_json(
-            f"{FABRIC_META_API}/versions/loader/{mc_version}/{loader_version}/profile",
+            f"{FABRIC_META_API}/versions/loader/{mc_version}/{loader_version}/profile/json",
             timeout=60)
     except Exception as e:
         debug.dbg_exc(e, "install_fabric_profile/meta")
