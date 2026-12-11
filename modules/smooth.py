@@ -337,22 +337,74 @@ def dxvk_active(prefix, wine_bin=None):
     return files_ok
 
 
+DXVK_CONF_MARKER = "# wine-installer:"
+GPL_LINE = "dxvk.enableGraphicsPipelineLibrary = True\n"
+# maxfps: принудительный vsync-off. 0 = не ждать развёртку монитора
+# (максимум FPS, возможны разрывы кадра). syncInterval — DXGI/D3D11,
+# presentInterval — D3D9. Дефолт DXVK (-1) отдаёт выбор самой игре.
+VSYNC_OFF_LINES = "dxgi.syncInterval = 0\nd3d9.presentInterval = 0\n"
+
+
+def maxfps_active():
+    """Активен ли профиль maxfps/maxfps fsr (state.MAXFPS_MODE из settings.json)."""
+    return bool(getattr(state, "MAXFPS_MODE", ""))
+
+
+def dxvk_conf_text():
+    """Содержимое нашего dxvk.conf: GPL всегда + vsync-off только в maxfps."""
+    text = DXVK_CONF_MARKER + " Graphics Pipeline Library (DXVK 2.x)\n" + GPL_LINE
+    if maxfps_active():
+        text += (DXVK_CONF_MARKER + " maxfps: vsync off (возможны разрывы кадра)\n"
+                 + VSYNC_OFF_LINES)
+    return text
+
+
+def dxvk_conf_inline():
+    """То же строкой для DXVK_CONFIG (формат «opt = val; opt = val»)."""
+    opts = ["dxvk.enableGraphicsPipelineLibrary = True"]
+    if maxfps_active():
+        opts += ["dxgi.syncInterval = 0", "d3d9.presentInterval = 0"]
+    return "; ".join(opts)
+
+
 def _ensure_dxvk_conf():
-    """dxvk.conf с Graphics Pipeline Library (DXVK 2.x). Идемпотентно.
+    """dxvk.conf: GPL (DXVK 2.x) + vsync-off в профиле maxfps. Идемпотентно.
 
     GPL уменьшает фризы при компиляции шейдеров. Опция игнорируется
     DXVK 1.x — дефолт не ломается. Общий файл через DXVK_CONFIG_FILE.
+    Чужой (пользовательский) dxvk.conf сохраняем в dxvk.conf.bak — его
+    вернёт reset_dxvk_conf() при выключении maxfps.
     """
     conf = CACHE_DIR / "dxvk.conf"
-    text = ("# wine-installer: Graphics Pipeline Library (DXVK 2.x)\n"
-            "dxvk.enableGraphicsPipelineLibrary = True\n")
+    text = dxvk_conf_text()
     try:
-        if not conf.exists() or conf.read_text(encoding="utf-8") != text:
-            conf.parent.mkdir(parents=True, exist_ok=True)
-            conf.write_text(text, encoding="utf-8")
+        if conf.exists():
+            old = conf.read_text(encoding="utf-8")
+            if old == text:
+                return conf
+            if not old.startswith(DXVK_CONF_MARKER):
+                bak = conf.parent / (conf.name + ".bak")
+                if not bak.exists():
+                    shutil.copyfile(conf, bak)
+        conf.parent.mkdir(parents=True, exist_ok=True)
+        conf.write_text(text, encoding="utf-8")
     except Exception as e:
         debug.dbg_exc(e, "smooth/dxvk-conf-write")
     return conf
+
+
+def reset_dxvk_conf():
+    """maxfps выключен: dxvk.conf без vsync-off (или пользовательский из .bak)."""
+    conf = CACHE_DIR / "dxvk.conf"
+    bak = conf.parent / (conf.name + ".bak")
+    try:
+        if bak.exists():
+            shutil.copyfile(bak, conf)
+            bak.unlink()
+            return conf
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/dxvk-conf-restore")
+    return _ensure_dxvk_conf()
 
 
 _gplasync_warned = False
@@ -380,6 +432,13 @@ def smooth_env(use_dxvk=True, exe_path=None, hud=""):
     except Exception as e:
         debug.dbg_exc(e, "smooth/vulkan-env")
     env.setdefault("WINEDEBUG", "-all")
+    if maxfps_active():
+        # fixme-спам Wine реально ест FPS: в maxfps глушим принудительно,
+        # даже если WINEDEBUG задан в окружении пользователя.
+        env["WINEDEBUG"] = "-all"
+        # OpenGL-путь (wined3d/нативный OpenGL): тоже не ждать развёртку.
+        env["vblank_mode"] = "0"            # Mesa
+        env["__GL_SYNC_TO_VBLANK"] = "0"    # NVIDIA
     env["WINEESYNC"] = "1"
     if kernel_fsync():
         env["WINEFSYNC"] = "1"
@@ -406,7 +465,7 @@ def smooth_env(use_dxvk=True, exe_path=None, hud=""):
         try:
             conf = _ensure_dxvk_conf()
             env["DXVK_CONFIG_FILE"] = str(conf)
-            env.setdefault("DXVK_CONFIG", "dxvk.enableGraphicsPipelineLibrary = True")
+            env.setdefault("DXVK_CONFIG", dxvk_conf_inline())
         except Exception as e:
             debug.dbg_exc(e, "smooth/dxvk-conf")
         if getattr(state, "USE_DXVK_GPLASYNC", False):

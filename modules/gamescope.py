@@ -7,6 +7,7 @@ AppImage — работает на любом дистрибутиве, вклю
 """
 import os
 import shutil
+import subprocess
 from modules import debug
 from modules.colors import warn
 from modules.config import (GAMESCOPE_APPIMAGE, GAMESCOPE_OWNER, GAMESCOPE_REPO,
@@ -75,8 +76,11 @@ def find_gamescope():
     return None
 
 
-def build_wrapper(base_cmd, fsr=False, sharpness=5):
+def build_wrapper(base_cmd, fsr=False, sharpness=5, tearing=False):
     """Флаги gamescope: FSR-апскейл 720p->1080p при fsr, иначе просто 1080p.
+
+    tearing=True (профиль maxfps) добавляет --immediate-flips — только если
+    сборка gamescope его знает (supports_flag), иначе игра не стартует.
 
     FSR включается фильтром -F fsr (gamescope: -F/--filter). Флага -U в
     gamescope НЕТ (проверено по src/main.cpp) — не используем, иначе
@@ -87,4 +91,34 @@ def build_wrapper(base_cmd, fsr=False, sharpness=5):
                  "-F", "fsr", "--sharpness", str(sharpness), "-f"]
     else:
         flags = ["-W", "1920", "-H", "1080", "-f"]
+    if tearing:
+        # maxfps: не ждать развёртку и на стороне композитора gamescope,
+        # иначе dxvk.conf-овский vsync-off упрётся в его вертикальную синхронизацию.
+        flags.append("--immediate-flips")
     return flags + ["--"] + list(base_cmd)
+
+
+_flag_cache = {}
+
+
+def supports_flag(exe, flag="--immediate-flips"):
+    """Знает ли эта сборка gamescope флаг (проверка по --help, кэш на путь).
+
+    Старые gamescope падают с «invalid option» на неизвестном флаге, поэтому
+    добавляем --immediate-flips только когда он реально есть в --help.
+    Нет бинаря/таймаут/ошибка — False (консервативно, запуск не ломаем).
+    """
+    if not exe:
+        return False
+    key = (str(exe), flag)
+    if key in _flag_cache:
+        return _flag_cache[key]
+    res = False
+    try:
+        r = subprocess.run([str(exe), "--help"], capture_output=True,
+                           text=True, timeout=15)
+        res = flag in ((r.stdout or "") + (r.stderr or ""))
+    except Exception as e:
+        debug.dbg_exc(e, "gamescope/supports_flag")
+    _flag_cache[key] = res
+    return res

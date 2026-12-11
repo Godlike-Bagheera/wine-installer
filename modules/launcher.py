@@ -397,7 +397,8 @@ def _build_cmd(path, use_gm, wine_bin=None):
             gs = gs_mod.download_gamescope(silent=True)
         if gs:
             fsr = getattr(state, "USE_GAMESCOPE_FSR", False)
-            base_cmd = [gs] + gs_mod.build_wrapper(base_cmd, fsr=fsr)
+            tearing = bool(getattr(state, "MAXFPS_MODE", "")) and gs_mod.supports_flag(gs)
+            base_cmd = [gs] + gs_mod.build_wrapper(base_cmd, fsr=fsr, tearing=tearing)
         else:
             warn("gamescope не найден и portable не скачался — запускаю без него")
             hint(gs_mod.admin_hint())

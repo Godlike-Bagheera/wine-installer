@@ -18,6 +18,9 @@ USE_DXVK_GPLASYNC = False
 USE_MANGOHUD = False
 USE_GAMESCOPE = False
 USE_GAMESCOPE_FSR = False
+# Активный профиль максимума FPS: "" / "maxfps" / "fsr" (settings.maxfps_mode).
+# Потребители: smooth.smooth_env (WINEDEBUG/vsync-off), gamescope (tearing).
+MAXFPS_MODE = ""
 USE_TTS_NOTIFY = False
 USE_PER_GAME_PREFIX = False
 LOG_KEEP_DAYS = 30

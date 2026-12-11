@@ -41,7 +41,7 @@ bash install.sh
 - 🌡  Температура GPU (`gpu-temp`) — nvidia-smi или sensors
 - 🆓 Каталог бесплатных игр (`freegames`)
 - 🩺 Автопочинка сборки Fabulously Optimized (`fo-autofix`)
-- 🔥 Одна кнопка максимума FPS (`maxfps` / `fps` / `фпс`): GameMode + gplasync + gamescope; повтор — выкл; `maxfps fsr` — +FSR
+- 🔥 Одна кнопка максимума FPS (`maxfps` / `fps` / `фпс`): GameMode + gplasync + gamescope + vsync off; повтор — выкл; `maxfps fsr` — +FSR
 - 🧲 Торрент-клиент (`torrent`): нативный qBittorrent, опционально uTorrent 2.2.1
 
 ## Команды
@@ -55,10 +55,17 @@ bash install.sh
 1. `selfupdate` — обновить сам лаунчер (свежие фиксы и зеркала).
 2. `game-doctor` — диагностика: что мешает плавности (драйвер, Vulkan, DXVK).
 3. `maxfps` (синонимы `fps` / `фпс` / `turbo` / `макс`) — одна кнопка: GameMode,
-   gplasync (асинхронные шейдеры), gamescope, снятие лимита 60 FPS, лимит файлов.
-   Повтор той же команды — выключение с возвратом настроек как были.
-   `maxfps fsr` — то же + FSR-апскейл 720p→1080p. DXVK ставится/обновляется
-   при запуске игры автоматически; принудительная переустановка — `smooth fix`.
+   gplasync (асинхронные шейдеры), gamescope, снятие лимита 60 FPS, лимит файлов,
+   принудительный **vsync off** (`dxvk.conf`: `dxgi.syncInterval = 0`,
+   `d3d9.presentInterval = 0`; для OpenGL — `vblank_mode=0` / `__GL_SYNC_TO_VBLANK=0`)
+   и заглушенный лог Wine (`WINEDEBUG=-all`, fixme-спам реально ест FPS).
+   В gamescope добавляется `--immediate-flips` (tearing) — только если сборка
+   gamescope знает этот флаг. **Возможны разрывы кадра** — это плата за максимум FPS.
+   Повтор той же команды — выключение с возвратом настроек как были
+   (vsync-off снимается, свой `dxvk.conf` возвращается из `dxvk.conf.bak`).
+   `maxfps fsr` — то же + FSR-апскейл 720p→1080p (отличие ровно один флаг).
+   DXVK ставится/обновляется при запуске игры автоматически;
+   принудительная переустановка — `smooth fix`.
 4. Запускай игру как обычно — оптимизации применятся сами.
 
 Что даёт прирост:
@@ -72,6 +79,8 @@ bash install.sh
 | Отключение композитора на время игры | меньше задержка ввода и лишняя работа GPU |
 | Лимит открытых файлов | esync не упирается в «too many open files» |
 | DXVK HUD (fps) | счётчик кадров в углу — сразу видно, что работает |
+| vsync off (`maxfps`) | кадр не ждёт развёртку монитора: FPS выше потолка Гц, меньше задержка ввода (возможны разрывы) |
+| `WINEDEBUG=-all` (`maxfps`) | Wine не пишет fixme-спам в лог — заметно меньше просадок в болтливых играх |
 
 **Важно: nouveau / llvmpipe.** Свободный драйвер NVIDIA `nouveau` и софтверный
 Vulkan `llvmpipe` (рендер на CPU) сводят прирост к нулю. Нужен проприетарный

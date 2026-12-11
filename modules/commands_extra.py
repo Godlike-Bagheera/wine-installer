@@ -189,6 +189,9 @@ def cmd_maxfps(arg=""):
         s["maxfps_mode"] = ""
         save_settings(s)
         apply_settings()
+        # vsync-off из dxvk.conf снимаем сразу (или возвращаем свой .bak)
+        from modules.smooth import reset_dxvk_conf
+        reset_dxvk_conf()
         if s.get("use_mangohud"):
             from modules.mangohud import ensure_config
             ensure_config()
@@ -209,14 +212,17 @@ def cmd_maxfps(arg=""):
     s["maxfps_mode"] = mode
     save_settings(s)
     apply_settings()
-    from modules.smooth import raise_fd_limit
+    from modules.smooth import raise_fd_limit, _ensure_dxvk_conf
     raise_fd_limit()
+    _ensure_dxvk_conf()   # vsync-off ложится в dxvk.conf сразу, не только при запуске
     gm_txt = "+gamemode" if gm_on else ""
     if mode == "fsr":
         ok(f"МАКСИМУМ FPS + FSR: gamescope+FSR(720p->1080p){gm_txt}+gplasync, лимит 60 снят")
     else:
         ok(f"МАКСИМУМ FPS: gamescope(ровный кадр){gm_txt}+gplasync, лимит 60 снят")
+    ok("vsync выключен (dxvk.conf + OpenGL), лог Wine заглушен (WINEDEBUG=-all)")
     info("При запуске игры само: esync/fsync, кэш шейдеров, DXVK/VKD3D, LAA, лимит файлов")
+    warn("Возможны разрывы кадра (tearing) — это плата за максимум FPS")
     warn("gplasync может давать артефакты шейдеров; оверлей MangoHud выключен")
     if not gm_on:
         hint("GameMode недоступен — пропускаю; пакет gamemode или "
