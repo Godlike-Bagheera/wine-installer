@@ -66,3 +66,4 @@ jobs:
           python tests/test_commands_new.py
           python tests/test_maxfps.py
           python tests/test_maxfps_profile.py
+          python tests/test_download_fixes.py

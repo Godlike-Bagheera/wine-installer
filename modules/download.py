@@ -11,7 +11,7 @@ import urllib.request
 import urllib.error       # <-- добавляем для HTTPError
 from pathlib import Path
 from modules import state, debug, net
-from modules.colors import ok, info, warn, err, CYAN, RESET
+from modules.colors import ok, info, warn, err, hint, CYAN, RESET
 from modules.config import (
     MIN_SPEED_KB, SPEED_TEST_SECONDS, CONNECT_TIMEOUT,
     SPEED_CHECK_MIN_MB, SLOW_MODE_AFTER,
@@ -214,6 +214,46 @@ def open_checked(req, timeout):
         raise
 
 
+def _is_dns_error(e):
+    """Отказ DNS (gaierror), в т.ч. завёрнутый в URLError.reason."""
+    import socket
+    reason = getattr(e, "reason", None)
+    return isinstance(e, socket.gaierror) or isinstance(reason, socket.gaierror)
+
+
+_dns_failure_seen = False
+
+
+def _note_dns_error(e):
+    """Отмечает реальный отказ DNS: download_file выдаст один понятный
+    вердикт вместо перебора всех зеркал с одинаковыми ошибками."""
+    global _dns_failure_seen
+    if _is_dns_error(e):
+        _dns_failure_seen = True
+        return True
+    return False
+
+
+def _any_mirror_resolves(mirrors):
+    """Резолвится ли хоть один хост зеркал (быстрая проба getaddrinfo)."""
+    import socket
+    from urllib.parse import urlparse
+    hosts = []
+    for _n, u in mirrors:
+        h = urlparse(u).hostname
+        if h and h not in hosts:
+            hosts.append(h)
+    for h in hosts[:5]:
+        try:
+            socket.getaddrinfo(h, 443, proto=socket.IPPROTO_TCP)
+            return True
+        except socket.gaierror:
+            continue
+        except Exception:
+            return True
+    return False
+
+
 def head_check(url, timeout=15):
     try:
         req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "Mozilla/5.0"})
@@ -224,13 +264,35 @@ def head_check(url, timeout=15):
         if e.code in (405, 501):
             return True, 0
         return False, 0
+    except urllib.error.URLError as e:
+        # Мёртвый DNS — честный отказ, а не маскировка под «успех».
+        if _note_dns_error(e):
+            return False, 0
+        return True, 0
     except Exception:
         return True, 0
+
+
+def _aria2_ca_args():
+    """--ca-certificate для portable aria2c: он собран под Debian и ищет
+    /etc/ssl/certs/ca-certificates.crt, которого на РЕД ОС 8 нет — без
+    явного бандла закачка срывается («Failed to load trusted CA»).
+    None = системного бандла нет вовсе (aria2 звать нельзя)."""
+    if os.environ.get("WI_INSECURE_SSL") == "1":
+        return []
+    for p in net._CA_BUNDLE_PATHS:
+        if os.path.isfile(p):
+            return ["--ca-certificate=" + p]
+    return None
 
 
 def download_with_aria2(url, dest, silent=False):
     aria2c = get_aria2c_path()
     if not aria2c:
+        return None
+    ca_args = _aria2_ca_args()
+    if ca_args is None:
+        debug.dbg("aria2c: системного CA-бандла нет — иду в Python-загрузчик")
         return None
     debug.dbg(f"aria2c: {url}")
     try:
@@ -240,6 +302,7 @@ def download_with_aria2(url, dest, silent=False):
             "--console-log-level=warn" if not silent else "--console-log-level=error",
             "--allow-overwrite=true", "--continue=true",
             "--check-certificate=true" if os.environ.get("WI_INSECURE_SSL") != "1" else "--check-certificate=false",
+            *ca_args,
             "-d", str(dest.parent), "-o", dest.name, url,
         ]
         r = subprocess.run(cmd, check=False)
@@ -294,16 +357,19 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
                 r = open_checked(req, CONNECT_TIMEOUT)
             except Exception as e2:
                 debug.dbg_exc(e2, f"connect-no-range/{name}")
+                _note_dns_error(e2)
                 if not silent:
                     err(f"  Не подключиться: {e2}")
                 return False
         else:
             debug.dbg_exc(e, f"connect/{name}")
+            _note_dns_error(e)
             if not silent:
                 err(f"  Не подключиться: {e}")
             return False
     except Exception as e:
         debug.dbg_exc(e, f"connect/{name}")
+        _note_dns_error(e)
         if not silent:
             err(f"  Не подключиться: {e}")
         return False
@@ -326,6 +392,17 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
     # Сколько байт зеркало ОБЕЩАЕТ отдать в этом ответе (Content-Length при
     # Range-докачке — это остаток, не весь файл).
     expected_bytes = int(total_header) if total_header else 0
+
+    # Маркер незавершённой закачки: .part не даёт раннему выходу
+    # download_file принять обрубок за «уже скачано».
+    part_marker = Path(str(dest) + ".part")
+    try:
+        if expected_bytes:
+            part_marker.write_text(str(existing + expected_bytes), encoding="utf-8")
+        elif part_marker.exists():
+            part_marker.unlink()
+    except OSError:
+        pass
 
     try:
         with open(dest, mode) as f:
@@ -396,6 +473,11 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
                 pass
             return False
         size = dest.stat().st_size
+        try:
+            if part_marker.exists():
+                part_marker.unlink()
+        except OSError:
+            pass
         if not silent:
             ok(f"  Готово: {size/1024/1024:.1f} МБ")
         total_time = time.time() - start_time
@@ -458,6 +540,19 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
     def _ok_file(check_html=True):
         """Файл валиден: размер + магия + (HTML) + (SHA-256). При несовпадении
         sha256 — удаляем, чтобы следующее зеркало перекачало (этап 6)."""
+        part = Path(str(dest) + ".part")
+        if part.exists():
+            try:
+                need_total = int(part.read_text(encoding="utf-8").strip() or "0")
+            except Exception:
+                need_total = 0
+            if dest.exists() and need_total and dest.stat().st_size >= need_total:
+                try:
+                    part.unlink()
+                except OSError:
+                    pass
+            else:
+                return False
         if not (dest.exists() and dest.stat().st_size >= min_size
                 and _looks_binary(dest)):
             return False
@@ -485,7 +580,17 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
 
     if not silent:
         info(f"Скачиваю {label}...\n")
+    global _dns_failure_seen
+    _dns_failure_seen = False
     mirrors_sorted = sort_mirrors_by_cache(mirrors)
+
+    def _dns_verdict():
+        if _dns_failure_seen and not _any_mirror_resolves(mirrors_sorted):
+            if not silent:
+                err("DNS не резолвит адреса закачки — сеть/прокси недоступны.")
+                hint("Диагностика: netcheck. Проверь сеть или VPN и повтори.")
+            return True
+        return False
     if get_aria2c_path() and min_size_mb >= 5 and (not dest.exists() or dest.stat().st_size == 0):
         name, url = mirrors_sorted[0]
         ok_head, size = head_check(url)
@@ -503,6 +608,8 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
                 if elapsed > 0:
                     remember_mirror_speed(name, (dest.stat().st_size / 1024) / elapsed)
                 return True
+    if _dns_verdict():
+        return False
     for name, url in mirrors_sorted:
         if try_download_manual(name, url, dest, silent=silent):
             if _ok_file():
@@ -514,6 +621,8 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
                     dest.unlink()
                 except Exception as e:
                     debug.dbg_exc(e, "download")
+        if _dns_verdict():
+            return False
     # Единый фолбэк для релизных ассетов GitHub: api.github.com (жив в РФ,
     # когда objects.githubusercontent.com режется). Работает для ЛЮБОЙ
     # качалки проекта (Wine/DXVK/JDK/aria2c/Goldberg) — один общий путь.
