@@ -274,6 +274,7 @@ EXPECTED_COMMANDS = [
     "torrent",
     "hud",
     "maxfps",
+    "fix",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------

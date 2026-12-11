@@ -23,6 +23,7 @@ COMMAND_HELP = {
     "fo": "Fabulously Optimized под скачанную версию Minecraft (Fabric) — быстрый путь",
     "fo-autofix": "Починить .minecraft: битые профили/версии, пустые моды, докачать client.jar",
     "fonts": "Установить corefonts через winetricks — лечит отсутствующий/битый текст в играх",
+    "fix": "Семейство починки: fix dxvk | fix vkd3d | fix verify | fix doctor",
     "freegames": "Открыть каталог бесплатных игр: номер — скачать, распаковать и запустить",
     "game-doctor": "Что мешает плавности: драйвер, Vulkan, DXVK, esync + отчёт в logs",
     "games": "Показать историю запусков и какие игры активны прямо сейчас",
@@ -113,6 +114,71 @@ ALIASES = {
     "торрент": "torrent",
     "quit": "exit", "q": "exit", "выход": "exit",
 }
+
+
+COMMON = ["maxfps", "smooth", "game-doctor", "hud", "steamfix", "autofix",
+          "minecraft", "fo", "games", "log", "netcheck", "help"]
+
+CATEGORIES = {
+    "игры": ["games", "gamestatus", "stopgame", "waitgame", "history", "log",
+             "desktop", "steamfix", "autofix", "freegames", "download", "torrent", "fonts"],
+    "fps": ["maxfps", "smooth", "game-doctor", "hud", "gamemode", "dxvk", "vkd3d",
+            "vulkan", "gpu-temp", "fix"],
+    "minecraft": ["minecraft", "fo", "optpacks", "fo-autofix", "optifine", "prism",
+                  "legacy", "install-java", "shaders", "worlds", "saveworlds",
+                  "loadworlds", "mc-doctor", "mc-server"],
+    "сеть": ["netcheck", "selfupdate", "update", "download", "bin"],
+    "система": ["settings", "quiet", "verify", "reset", "cleanup", "debug",
+                "debugreport", "export", "help", "exit", "fix"],
+}
+
+
+def _handlers(registry, args_registry):
+    handlers = {}
+    for key, h in list(registry.items()) + list(args_registry.items()):
+        handlers.setdefault(canonical(key), h)
+    return handlers
+
+
+def render_short(registry, args_registry, exit_commands):
+    handlers = _handlers(registry, args_registry)
+    rows = [(c, describe(c, handlers.get(c))) for c in COMMON if c in COMMAND_HELP]
+    width = max((len(c) for c, _ in rows), default=0)
+    for c, d in rows:
+        print(f"  {CYAN}{c.ljust(width)}{RESET} — {d}")
+    hint("help all — все команды; help <категория>: игры, fps, minecraft, сеть, система")
+    hint("help <слово> — поиск; запуск игры: имя .exe, номер из истории или !!")
+    print()
+
+
+def render_category(cat, registry, args_registry, exit_commands):
+    cat = (cat or "").lower()
+    if cat not in CATEGORIES:
+        hint(f"Категории: {', '.join(CATEGORIES)}")
+        return
+    handlers = _handlers(registry, args_registry)
+    cmds = [c for c in CATEGORIES[cat] if c in COMMAND_HELP]
+    width = max((len(c) for c in cmds), default=0)
+    for c in cmds:
+        print(f"  {CYAN}{c.ljust(width)}{RESET} — {describe(c, handlers.get(c))}")
+    print()
+
+
+def render_search(word, registry, args_registry, exit_commands):
+    word = (word or "").lower()
+    handlers = _handlers(registry, args_registry)
+    matches = [c for c in sorted(COMMAND_HELP)
+               if word in c.lower() or word in COMMAND_HELP[c].lower()]
+    for a, c in ALIASES.items():
+        if word in a.lower() and c not in matches:
+            matches.append(c)
+    if not matches:
+        hint(f"Ничего не найдено по «{word}». help all — все команды.")
+        return
+    width = max((len(c) for c in matches), default=0)
+    for c in matches:
+        print(f"  {CYAN}{c.ljust(width)}{RESET} — {describe(c, handlers.get(c))}")
+    print()
 
 
 def canonical(name):

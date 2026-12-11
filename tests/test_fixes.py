@@ -208,11 +208,11 @@ import io                                                 # noqa: E402
 from contextlib import redirect_stdout                    # noqa: E402
 _help_buf = io.StringIO()
 with redirect_stdout(_help_buf):
-    ui.print_help()
+    ui.cmd_help("all")
 help_out = _help_buf.getvalue()
 emoji = [ch for ch in help_out if ord(ch) > 0x2B00 and
          unicodedata.category(ch) in ("So", "Sk")]
-check("в print_help нет эмодзи", not emoji)
+check("в полной справке нет эмодзи", not emoji)
 for c in ("gamestatus", "games", "stopgame", "waitgame", "shaders"):
     check(f"справка упоминает '{c}'", c in help_out)
 

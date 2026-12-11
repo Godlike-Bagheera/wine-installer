@@ -89,17 +89,51 @@ def _setup_readline():
         readline.set_completer_delims(" \t\n")     # type: ignore[attr-defined]
     except Exception as e:
         debug.dbg_exc(e, "ui")
-def print_help():
-    # Динамическая рамка: ширина считается от содержимого, не «едет» при v2.10+
+def _help_frame():
     title = f"  Команды v{CURRENT_VERSION}"
     width = max(len(title), len("  Wine Installer + Game Launcher")) + 2
     border = "═" * width
     print(f"{BOLD}╔{border}╗")
     print(f"║{title.ljust(width)}║")
     print(f"╚{border}╝{RESET}")
-    # Плоский список всех команд — динамически из реестров (modules/help.py)
-    from modules.help import render
-    render(COMMAND_REGISTRY, ARGS_COMMANDS, EXIT_COMMANDS)
+
+
+def print_help():
+    _help_frame()
+    from modules.help import render_short
+    render_short(COMMAND_REGISTRY, ARGS_COMMANDS, EXIT_COMMANDS)
+
+
+def cmd_help(arg=""):
+    from modules import help as help_mod
+    a = (arg or "").strip().lower()
+    if a in ("all", "все", "всё"):
+        _help_frame()
+        help_mod.render(COMMAND_REGISTRY, ARGS_COMMANDS, EXIT_COMMANDS)
+    elif a in help_mod.CATEGORIES:
+        help_mod.render_category(a, COMMAND_REGISTRY, ARGS_COMMANDS, EXIT_COMMANDS)
+    elif a:
+        help_mod.render_search(a, COMMAND_REGISTRY, ARGS_COMMANDS, EXIT_COMMANDS)
+    else:
+        print_help()
+    return True
+
+
+def cmd_fix(arg=""):
+    a = (arg or "").strip().lower()
+    sub = a.split()[0] if a else ""
+    if sub == "dxvk":
+        from modules.wine import cmd_dxvk
+        return cmd_dxvk()
+    if sub == "vkd3d":
+        from modules.wine import cmd_vkd3d
+        return cmd_vkd3d()
+    if sub == "verify":
+        return cmd_verify()
+    if sub == "doctor":
+        return cmd_game_doctor()
+    hint("fix dxvk | fix vkd3d | fix verify | fix doctor — починка/диагностика")
+    return True
 
 
 def check_all_commands():
@@ -134,8 +168,6 @@ def check_all_commands():
 # ─────────────────────────────────────────────────────────────────────
 COMMAND_REGISTRY = {
     # ── точные команды (без аргумента) ──
-    "help": print_help, "?": print_help,
-    "помощь": print_help, "справка": print_help,
     "debugreport": cmd_debugreport, "отладка": cmd_debugreport,
     "games": lambda a="": cmd_games_list(), "игры": lambda a="": cmd_games_list(),
     "minecraft": lambda a="": cmd_minecraft(), "майнкрафт": lambda a="": cmd_minecraft(),
@@ -282,6 +314,8 @@ def _cmd_maxfps(a=""):
 # Обёртки (_cmd_*) нужны, чтобы monkeypatch в тестах (ui.cmd_stopgame = ...)
 # продолжал работать: ссылка берётся в момент вызова, а не в момент импорта.
 ARGS_COMMANDS = {
+    "help": cmd_help, "?": cmd_help, "помощь": cmd_help, "справка": cmd_help,
+    "fix": cmd_fix,
     "settings": cmd_settings, "настройки": cmd_settings,
     "debug": cmd_debug,
     "stopgame": _cmd_stopgame, "остановитьигру": _cmd_stopgame, "стопигра": _cmd_stopgame,
