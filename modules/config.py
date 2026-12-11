@@ -275,6 +275,7 @@ EXPECTED_COMMANDS = [
     "hud",
     "maxfps",
     "fix",
+    "bootstrap",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------

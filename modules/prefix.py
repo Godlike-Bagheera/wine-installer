@@ -141,7 +141,20 @@ def vulkan_api_version():
         vers = re.findall(r"apiVersion\s*=\s*(\d+)\.(\d+)", out)
         if vers:
             return max((int(a), int(b)) for a, b in vers)
-    return vulkan_api_from_driver(nvidia_driver_version())
+    drv = vulkan_api_from_driver(nvidia_driver_version())
+    if drv:
+        return drv
+    if getattr(vulkan_api_version, "_probe_done", False):
+        return getattr(vulkan_api_version, "_probe_api", None)
+    api = None
+    try:
+        from modules import vulkan_probe
+        api = vulkan_probe.probe_best_api(vulkan_probe.vulkan_probe())
+    except Exception as e:
+        debug.dbg_exc(e, "vulkan_api_version/probe")
+    vulkan_api_version._probe_done = True
+    vulkan_api_version._probe_api = api
+    return api
 
 
 def dxvk_legacy_override():

@@ -98,6 +98,13 @@ def _help_frame():
     print(f"╚{border}╝{RESET}")
 
 
+def cmd_bootstrap(arg=""):
+    from modules.bootstrap import run_bootstrap
+    info("Бутстрап: проверяю и докачиваю Wine/DXVK/VKD3D...")
+    run_bootstrap()
+    return True
+
+
 def print_help():
     _help_frame()
     from modules.help import render_short
@@ -169,6 +176,7 @@ def check_all_commands():
 COMMAND_REGISTRY = {
     # ── точные команды (без аргумента) ──
     "debugreport": cmd_debugreport, "отладка": cmd_debugreport,
+    "bootstrap": cmd_bootstrap,
     "games": lambda a="": cmd_games_list(), "игры": lambda a="": cmd_games_list(),
     "minecraft": lambda a="": cmd_minecraft(), "майнкрафт": lambda a="": cmd_minecraft(),
     "fo": lambda a="": setup_fabulously_optimized(),
@@ -509,31 +517,25 @@ def main():
         debug.dbg_exc(e, "main/check_host_deps")
     ensure_bin_tools()
     create_runexe()
-    if not (WINE_BIN.exists() and os.access(WINE_BIN, os.X_OK)):
-        sep()
-        info(f"{BOLD}Скачиваю Wine...{RESET}")
-        if not download_wine():
-            err("Wine не скачался")
-            sys.exit(1)
-    if not (DXVK_DIR.exists() and (DXVK_DIR / "x64").exists()):
-        sep()
-        info(f"{BOLD}Скачиваю DXVK...{RESET}")
-        download_dxvk()
+    from modules.bootstrap import run_bootstrap
     sep()
-    info("Проверяю Wine...")
-    try:
-        result = subprocess.run([str(WINE_BIN), "--version"], env=get_wine_env(),
-                                capture_output=True, text=True, timeout=30)
-        out = (result.stdout + result.stderr).strip()
-        if result.returncode == 0 and "wine" in out.lower():
-            ok(f"Wine: {out.splitlines()[0]}")
-        else:
-            err("Wine не отвечает")
-            sys.exit(1)
-    except Exception as e:
-        debug.dbg_exc(e, "main/wine-version")
-        err(f"Wine: {e}")
-        sys.exit(1)
+    run_bootstrap()
+    sep()
+    if WINE_BIN.exists() and os.access(WINE_BIN, os.X_OK):
+        info("Проверяю Wine...")
+        try:
+            result = subprocess.run([str(WINE_BIN), "--version"], env=get_wine_env(),
+                                    capture_output=True, text=True, timeout=30)
+            out = (result.stdout + result.stderr).strip()
+            if result.returncode == 0 and "wine" in out.lower():
+                ok(f"Wine: {out.splitlines()[0]}")
+            else:
+                warn("Wine не отвечает — игры могут не запускаться; проверь: verify")
+        except Exception as e:
+            debug.dbg_exc(e, "main/wine-version")
+            warn(f"Wine: {e} — проверь: verify")
+    else:
+        warn("Wine не установлен — игры не запустятся без него; повтори: bootstrap")
     print_diagnostics()
     print_help()
     sep()

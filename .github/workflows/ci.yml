@@ -72,3 +72,4 @@ jobs:
           python tests/test_mc_debts.py
           python tests/test_hud.py
           python tests/test_help_levels.py
+          python tests/test_bootstrap.py
