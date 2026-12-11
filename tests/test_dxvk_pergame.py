@@ -18,10 +18,10 @@ sys.path.insert(0, str(ROOT))
 os.environ["HOME"] = tempfile.mkdtemp(prefix="fakehome_pergame_")
 os.environ["WI_FAKE_HOME"] = "1"
 
-from modules import autofix, launcher, prefix, state, winetricks  # noqa: E402
+from modules import autofix, launcher, prefix, state  # noqa: E402
 from modules import wine as wine_mod  # noqa: E402
 from modules import net, config as cfg, download as dl, settings, ui  # noqa: E402
-from modules import d3d_detect, gamescope  # noqa: E402
+from modules import d3d_detect  # noqa: E402
 
 fails = []
 
