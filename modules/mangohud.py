@@ -79,6 +79,22 @@ def cmd_hud(arg=""):
     from modules.settings import load_settings, save_settings, apply_settings
     arg = (arg or "").strip().lower()
     s = load_settings()
+    if arg.startswith("dxvk"):
+        sub = arg[4:].strip()
+        if sub in ("on", "вкл", "1", "true"):
+            s["use_dxvk_hud"] = True
+            save_settings(s)
+            apply_settings()
+            ok("DXVK-счётчик FPS включён (DXVK_HUD=fps, без root)")
+        elif sub in ("off", "выкл", "0", "false"):
+            s["use_dxvk_hud"] = False
+            save_settings(s)
+            apply_settings()
+            ok("DXVK-счётчик FPS выключен")
+        else:
+            info(f"DXVK-счётчик FPS: {'вкл' if s.get('use_dxvk_hud') else 'выкл'} (DXVK_HUD=fps)")
+            hint("hud dxvk on|off — счётчик FPS в углу (без root, не режет FPS)")
+        return True
     if arg in ("on", "вкл", "1", "true"):
         s["use_mangohud"] = True
         save_settings(s)
@@ -98,9 +114,16 @@ def cmd_hud(arg=""):
         info(DEFAULT_CONF)
     else:
         found = detect_mangohud()
-        on = bool(s.get("use_mangohud"))
-        info(f"MangoHud: {'вкл' if on else 'выкл'}; найден: {found or 'нет'}")
-        if not found:
+        mh_on = bool(s.get("use_mangohud"))
+        dxvk_on = bool(s.get("use_dxvk_hud"))
+        info(f"DXVK-счётчик FPS: {'вкл' if dxvk_on else 'выкл'} (DXVK_HUD=fps, без root)")
+        info(f"MangoHud: {'вкл' if mh_on else 'выкл'}; найден: {found or 'нет'}")
+        if mh_on and not found:
+            from modules.colors import warn
+            warn("MangoHud включён, но не найден — оверлей не появится")
             hint(admin_hint())
-        hint("hud on|off|config — управление; конфиг ~/.config/MangoHud/MangoHud.conf")
+            hint("Без root: hud dxvk on — счётчик FPS средствами DXVK")
+        elif not found:
+            hint(admin_hint())
+        hint("hud dxvk on|off|status — счётчик FPS; hud on|off|config — MangoHud")
     return True

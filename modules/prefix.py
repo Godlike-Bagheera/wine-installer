@@ -40,7 +40,7 @@ def get_wine_env(use_dxvk=True, exe_path=None):
             ov = ov + ";" + VKD3D_OVERRIDES
         env["WINEDLLOVERRIDES"] = ov
     if state.USE_DXVK_HUD:
-        env["DXVK_HUD"] = "fps,frametimes,gpuload,devinfo"
+        env["DXVK_HUD"] = "fps"
     if state.USE_MANGOHUD:
         env["MANGOHUD"] = "1"
         try:

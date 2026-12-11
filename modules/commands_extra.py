@@ -163,7 +163,7 @@ def cmd_settings(args=""):
 # Ключи настроек, которые трогает maxfps. При включении их значения
 # запоминаются в maxfps_backup и возвращаются как были при выключении.
 MAXFPS_KEYS = ("use_gamemode", "use_dxvk_gplasync", "use_mangohud",
-               "use_gamescope", "use_gamescope_fsr")
+               "use_gamescope", "use_gamescope_fsr", "use_dxvk_hud")
 
 
 def cmd_maxfps(arg=""):
@@ -209,6 +209,7 @@ def cmd_maxfps(arg=""):
     s["use_mangohud"] = False
     s["use_gamescope"] = True
     s["use_gamescope_fsr"] = (mode == "fsr")
+    s["use_dxvk_hud"] = True
     s["maxfps_mode"] = mode
     save_settings(s)
     apply_settings()

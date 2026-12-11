@@ -403,6 +403,11 @@ def _build_cmd(path, use_gm, wine_bin=None, allow_gamescope=True, allow_maxfps=T
             warn("gamescope не найден и portable не скачался — запускаю без него")
             hint(gs_mod.admin_hint())
 
+    if state.USE_MANGOHUD:
+        from modules.mangohud import detect_mangohud
+        mh = detect_mangohud()
+        if mh and Path(mh).name == "mangohud":
+            base_cmd = [mh] + base_cmd
     return base_cmd
 
 
@@ -662,6 +667,11 @@ def launch(path, engine=None):
         wine_env["WINEESYNC"] = "0"
         wine_env["WINEFSYNC"] = "0"
         info("esync/fsync отключены для этой игры (автофикс: сбой синхронизации)")
+    if state.USE_MANGOHUD:
+        from modules.mangohud import detect_mangohud
+        if not detect_mangohud():
+            warn("MangoHud включён, но не найден — оверлей не появится")
+            hint("Без root: hud dxvk on — счётчик FPS средствами DXVK")
     pre_launch()
     cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None), allow_maxfps=allow_mf)
     debug.dbg(f"Launch: {cmd}")

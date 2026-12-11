@@ -70,3 +70,4 @@ jobs:
           python tests/test_launch_errors.py
           python tests/test_maxfps_rollback.py
           python tests/test_mc_debts.py
+          python tests/test_hud.py
