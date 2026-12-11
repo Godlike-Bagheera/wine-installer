@@ -51,10 +51,10 @@ def download_gamescope(silent=False):
         if not silent:
             warn("gamescope: не получить ссылку на AppImage (сеть/api)")
         return None
-    from modules.download import download_file
+    from modules.download import download_file, github_asset_sha256
     mirrors = make_github_mirrors(url)
     if download_file(mirrors, GAMESCOPE_APPIMAGE, "gamescope (portable)",
-                     min_size_mb=20, silent=silent):
+                     min_size_mb=20, silent=silent, sha256=github_asset_sha256(url)):
         try:
             GAMESCOPE_APPIMAGE.chmod(0o755)
         except OSError:

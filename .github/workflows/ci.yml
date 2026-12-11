@@ -74,3 +74,5 @@ jobs:
           python tests/test_help_levels.py
           python tests/test_bootstrap.py
           python tests/test_bench.py
+          python tests/test_hashes.py
+          python tests/test_doctor.py

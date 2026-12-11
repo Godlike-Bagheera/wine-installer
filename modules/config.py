@@ -276,6 +276,7 @@ EXPECTED_COMMANDS = [
     "maxfps",
     "fix",
     "bootstrap",
+    "doctor",
 ]
 
 # ---------- SYSTEM TRUSTSTORE ДЛЯ JAVA ----------
@@ -657,3 +658,22 @@ UTORRENT_SIZE = 399736
 # VirusTotal связывает их с этим SHA-256; MD5 bb2fcfa2415d0f08653157d8e998d342
 # независимо опубликован OldVersion.com и FileSoul. Несовпадение = подмена.
 UTORRENT_SHA256 = "4474c6f3fdde3f3aca6358cf939818fe8876d0a5ac9a4d213df2862827c41212"
+
+# SHA-256 критичных ПИНОВАННЫХ ассетов (проверено реальной закачкой + GitHub API).
+# Wine continuous-stable пересобирается — его digest берётся динамически из API.
+FILE_SHA256 = {
+    "dxvk-2.4.1.tar.gz": "7b23db4e1386b5d9a3ec0d83daa8b06096b758639185c11a673373a5ae478d54",
+    "dxvk-2.3.1.tar.gz": "c51416d873ced17a6a52d1fb288f887148e9ab7841f25233b6aae24853956d2c",
+    "dxvk-2.4.tar.gz": "784eb023fb8da8868aa562c30ef5562989211fc9fda6bc5155d95e28049fccc7",
+    "dxvk-2.3.tar.gz": "8059c06fc84a864122cc572426f780f35921eb4e3678dc337e9fd79ee5a427c0",
+    "dxvk-1.10.3.tar.gz": "8d1a3c912761b450c879f98478ae64f6f6639e40ce6848170a0f6b8596fd53c6",
+    "vkd3d-proton-3.2.tar.zst": "48c7bec7ce0846d045d97998a66a9d1a34bc7643ef6dae75a3cb81e810d08d9b",
+    "aria2-1.35.0-static-linux-amd64.tar.gz": "b7903bc1de45d1d006cf7ce900aa21b8f3e716c0ff8b548c1252978a478a4d72",
+}
+
+
+def sha256_for(url):
+    """Ожидаемый SHA-256 по имени ассета (пинованные версии). None — нет в таблице."""
+    name = str(url).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].split("?")[0]
+    return FILE_SHA256.get(name)
+

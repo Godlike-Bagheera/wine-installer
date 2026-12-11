@@ -25,6 +25,7 @@ COMMAND_HELP = {
     "fonts": "Установить corefonts через winetricks — лечит отсутствующий/битый текст в играх",
     "fix": "Семейство починки: fix dxvk | fix vkd3d | fix verify | fix doctor",
     "bootstrap": "Докачать Wine/DXVK/VKD3D и подготовить префикс (повтор первого запуска)",
+    "doctor": "Проверка здоровья: драйвер, Vulkan, диск, сеть, файлы + план починки",
     "freegames": "Открыть каталог бесплатных игр: номер — скачать, распаковать и запустить",
     "game-doctor": "Что мешает плавности: драйвер, Vulkan, DXVK, esync + отчёт в logs",
     "games": "Показать историю запусков и какие игры активны прямо сейчас",
@@ -77,6 +78,7 @@ ALIASES = {
     "автофикс": "autofix", "автофиксигр": "autofix",
     "mcdoctor": "mc-doctor",
     "сеть": "netcheck",
+    "здоровье": "doctor",
     "доктор": "game-doctor",
     "самообновление": "selfupdate",
     "очистка": "cleanup",
@@ -117,7 +119,7 @@ ALIASES = {
 }
 
 
-COMMON = ["maxfps", "smooth", "game-doctor", "hud", "steamfix", "autofix",
+COMMON = ["maxfps", "smooth", "doctor", "hud", "steamfix", "autofix",
           "minecraft", "fo", "games", "log", "netcheck", "help"]
 
 CATEGORIES = {
@@ -130,7 +132,7 @@ CATEGORIES = {
                   "loadworlds", "mc-doctor", "mc-server"],
     "сеть": ["netcheck", "selfupdate", "update", "download", "bin"],
     "система": ["settings", "quiet", "verify", "reset", "cleanup", "debug",
-                "debugreport", "export", "help", "exit", "fix"],
+                "debugreport", "export", "help", "exit", "fix", "doctor", "bootstrap"],
 }
 
 

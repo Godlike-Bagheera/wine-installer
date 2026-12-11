@@ -16,7 +16,11 @@ from modules.download import download_file
 
 
 def download_wine():
-    success = download_file(WINE_MIRRORS, WINE_BIN, "Wine (AppImage)", min_size_mb=50)
+    from modules.config import sha256_for
+    from modules.download import github_asset_sha256
+    url = WINE_MIRRORS[0][1]
+    sha = sha256_for(url) or github_asset_sha256(url)
+    success = download_file(WINE_MIRRORS, WINE_BIN, "Wine (AppImage)", min_size_mb=50, sha256=sha)
     if success:
         WINE_BIN.chmod(0o755)
         ok("Wine скачан")
@@ -62,7 +66,8 @@ def download_dxvk(silent=False):
             info(f"{CYAN}Пробую {version}{RESET}")
         mirrors = make_dxvk_mirrors(version)
         from modules.download import github_asset_sha256
-        sha = github_asset_sha256(mirrors[0][1])
+        from modules.config import sha256_for
+        sha = sha256_for(mirrors[0][1]) or github_asset_sha256(mirrors[0][1])
         if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent, sha256=sha):
             success = True
             break
@@ -320,7 +325,8 @@ def download_vkd3d(silent=False):
     archive = WINE_DIR / "vkd3d.archive"
     mirrors = make_vkd3d_mirrors(VKD3D_VERSION)
     from modules.download import github_asset_sha256
-    sha = github_asset_sha256(mirrors[0][1])
+    from modules.config import sha256_for
+    sha = sha256_for(mirrors[0][1]) or github_asset_sha256(mirrors[0][1])
     if not download_file(mirrors, archive, f"VKD3D-Proton {VKD3D_VERSION}",
                          min_size_mb=2, silent=silent, sha256=sha):
         return False

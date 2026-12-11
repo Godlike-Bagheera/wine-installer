@@ -96,6 +96,11 @@ def _help_frame():
     print(f"╚{border}╝{RESET}")
 
 
+def cmd_doctor():
+    from modules.doctor import run_doctor
+    return run_doctor()
+
+
 def cmd_bootstrap(arg=""):
     from modules.bootstrap import run_bootstrap
     info("Бутстрап: проверяю и докачиваю Wine/DXVK/VKD3D...")
@@ -175,6 +180,7 @@ COMMAND_REGISTRY = {
     # ── точные команды (без аргумента) ──
     "debugreport": cmd_debugreport, "отладка": cmd_debugreport,
     "bootstrap": cmd_bootstrap,
+    "doctor": cmd_doctor, "здоровье": cmd_doctor,
     "games": lambda a="": cmd_games_list(), "игры": lambda a="": cmd_games_list(),
     "minecraft": lambda a="": cmd_minecraft(), "майнкрафт": lambda a="": cmd_minecraft(),
     "fo": lambda a="": setup_fabulously_optimized(),
@@ -678,6 +684,18 @@ def download_aria2c():
                 debug.dbg_exc(e, "ui")
         if try_download_manual(name, url, archive, silent=False):
             if archive.exists() and archive.stat().st_size > MIN_ARIA2C_SIZE:
+                from modules.config import sha256_for
+                want = sha256_for(url)
+                if want:
+                    import hashlib
+                    got = hashlib.sha256(archive.read_bytes()).hexdigest()
+                    if got != want:
+                        warn(f"aria2c: SHA-256 не совпал ({name}) — удаляю битый архив")
+                        try:
+                            archive.unlink()
+                        except OSError:
+                            pass
+                        continue
                 success = True
                 break
     if not success or archive is None:
