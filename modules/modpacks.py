@@ -395,12 +395,21 @@ def _backup_foreign_mods(game_dir, manifest):
     return moved
 
 
+def _safe_cache_name(name, fallback):
+    """basename из сетевого API: '../../evil' не должен уводить запись за кэш."""
+    name = str(name or "").replace("\\", "/").rstrip("/")
+    base = name.rsplit("/", 1)[-1]
+    if not base or base in (".", ".."):
+        base = fallback
+    return base
+
+
 def _download_mrpack(rel):
     """Скачивает .mrpack релиза в кэш WINE_DIR (зеркала + автофикс битого кэша)."""
     url = rel.get("mrpack_url")
     if not url:
         return None
-    name = rel.get("mrpack_name") or f"{rel.get('version', 'pack')}.mrpack"
+    name = _safe_cache_name(rel.get("mrpack_name") or f"{rel.get('version', 'pack')}.mrpack", "pack.mrpack")
     dest = Path(WINE_DIR) / name
     if dest.exists() and mc._validate_mrpack(dest):
         ok(f".mrpack уже в кэше: {name}")
@@ -431,7 +440,7 @@ def _install_zip_fallback(pack, rel, game_dir):
         hint("Проверь сеть/зеркала; офлайн: положи .mrpack рядом с wine.py или в ~/wine-portable/")
         return False
     warn(".mrpack недоступен — пробую запасной .zip")
-    zname = rel.get("zip_name") or f"{rel.get('version', 'pack')}.zip"
+    zname = _safe_cache_name(rel.get("zip_name") or f"{rel.get('version', 'pack')}.zip", "pack.zip")
     zdest = Path(WINE_DIR) / zname
     zdest.parent.mkdir(parents=True, exist_ok=True)
     if rel.get("source") == "github":

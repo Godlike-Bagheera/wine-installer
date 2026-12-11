@@ -195,7 +195,12 @@ def _profile_version(data, sel):
     """
     def ver_of(p):
         if isinstance(p, dict):
-            return p.get("lastVersionId") or p.get("lastUsedVersion")
+            v = p.get("lastVersionId") or p.get("lastUsedVersion")
+            if isinstance(v, str):
+                m = re.match(r"(?:fabric|quilt)-loader-[^-]+-(.+)$", v)
+                if m:
+                    return m.group(1)
+            return v
         return None
 
     if isinstance(sel, str) and sel:

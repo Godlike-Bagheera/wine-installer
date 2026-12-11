@@ -886,6 +886,37 @@ def _download_lib(lib_entry, game_dir, extra_mirrors=None):
     return bool(download_file(urls, dest, Path(rel).name, min_size_mb=0, silent=True))
 
 
+def _register_launcher_profile(game_dir, version_id, name=None):
+    """Регистрирует версию в launcher_profiles.json (Legacy/TLauncher/shaders
+    читают отсюда выбранную версию). Чужие профили не трогаем; selectedProfile
+    ставим только если его ещё нет."""
+    game_dir = Path(game_dir)
+    lp = game_dir / "launcher_profiles.json"
+    data = {"profiles": {}, "clientToken": ""}
+    if lp.exists():
+        try:
+            loaded = json.loads(lp.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception as e:
+            debug.dbg_exc(e, "register_profile/read")
+    profiles = data.get("profiles")
+    if not isinstance(profiles, dict):
+        profiles = {}
+        data["profiles"] = profiles
+    entry = profiles.get(version_id) or {}
+    entry["name"] = name or version_id
+    entry["type"] = "custom"
+    entry["lastVersionId"] = version_id
+    profiles[version_id] = entry
+    if not data.get("selectedProfile"):
+        data["selectedProfile"] = version_id
+    try:
+        state.atomic_write_text(lp, json.dumps(data, ensure_ascii=False, indent=2))
+    except Exception as e:
+        debug.dbg_exc(e, "register_profile/write")
+
+
 def install_fabric_profile(game_dir, mc_version, loader_version):
     """Устанавливает Fabric БЕЗ Java: берёт готовый профиль с meta.fabricmc.net,
     кладёт его в versions/<id>/ и скачивает библиотеки (loader+intermediary+mixin).
@@ -919,9 +950,7 @@ def install_fabric_profile(game_dir, mc_version, loader_version):
         else:
             failed += 1
     ok(f"Библиотек: {done}, ошибок: {failed}")
-    lp = game_dir / "launcher_profiles.json"
-    if not lp.exists():
-        lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
+    _register_launcher_profile(game_dir, version_id, name=f"Fabric {mc_version}")
     return failed == 0
 
 
@@ -1290,10 +1319,8 @@ def finish_version_install(game_dir, mc_version, version_id):
             else:
                 warn("Assets index не скачан — не критично")
     # launcher_profiles.json — без него Legacy/TLauncher считают папку «не игрой»
-    lp = game_dir / "launcher_profiles.json"
-    if not lp.exists():
-        lp.write_text(json.dumps({"profiles": {}, "clientToken": ""}, indent=2), encoding="utf-8")
-        ok("Создан launcher_profiles.json")
+    _register_launcher_profile(game_dir, version_id, name=version_id)
+    ok("Профиль зарегистрирован в launcher_profiles.json")
     # Префетч asset-объектов Mojang (иначе «не удалось подключиться»)
     try:
         prefetch_asset_objects(game_dir, mc_version)
@@ -1373,8 +1400,12 @@ def unpack_mrpack_to_game(mrpack_path, game_dir, java_bin="java"):
             if install_fabric_profile(game_dir, mc_version, loader_version):
                 ok("Fabric установлен без Java (готовый профиль + библиотеки)")
             else:
-                warn("И этот путь не сработал — mods/config всё равно лягут, лаунчер докачает сам")
-                version_id = None
+                prof = game_dir / "versions" / version_id / f"{version_id}.json"
+                if prof.exists():
+                    warn("Часть библиотек не докачалась, но профиль создан — доводку версии выполняю")
+                else:
+                    warn("И этот путь не сработал — mods/config всё равно лягут, лаунчер докачает сам")
+                    version_id = None
     files = manifest.get("files", [])
     info(f"Скачиваю {len(files)} файлов модов...")
     downloaded = 0
@@ -2017,6 +2048,9 @@ def cmd_fo_autofix():
 
     # 3) битые JAR-файлы в mods/ (HTML-заглушки вместо мода)
     mods = game_dir / "mods"
+    if not mods.is_dir() or not any(mods.glob("*.jar")):
+        warn("В mods/ нет модов — оптимизации не будет; поставь сборку: fo")
+        problems += 1
     if mods.is_dir():
         for jf in sorted(mods.glob("*.jar")):
             if _autofix_is_html_jar(jf):
@@ -2039,6 +2073,14 @@ def cmd_fo_autofix():
             except Exception:
                 continue
             inherits = prof.get("inheritsFrom")
+            if not inherits and vd.name.startswith(("fabric-loader-", "quilt-loader-")):
+                m = re.match(r"(?:fabric|quilt)-loader-[^-]+-(.+)$", vd.name)
+                if m:
+                    inherits = m.group(1)
+                    info(f"{vd.name}: нет inheritsFrom — MC {inherits} из имени, довожу (автофикс)")
+                    finish_version_install(game_dir, inherits, vd.name)
+                    problems += 1
+                    continue
             jar = vd / f"{vd.name}.jar"
             vanilla_jar = game_dir / "versions" / inherits / f"{inherits}.jar" if inherits else None
             if inherits and vanilla_jar and not vanilla_jar.exists() and not jar.exists():
