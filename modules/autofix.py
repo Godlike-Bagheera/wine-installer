@@ -8,7 +8,7 @@ import re
 import json
 from pathlib import Path
 from modules import debug, state
-from modules.colors import ok, info, warn, fix
+from modules.colors import ok, info, warn, fix, hint
 from modules.config import WINE_DIR, WINE_ALT_BIN, WINE_ALT_MIRRORS
 from modules.download import download_file
 
@@ -144,6 +144,45 @@ def apply_plan(exe_path, plan):
     if plan.get("sync_off"):
         ok("esync/fsync будут отключены для этой игры (сбой синхронизации)")
     return True
+
+
+_maxfps_rolled = set()
+
+
+def mark_maxfps_off(exe_path, reason):
+    """Помечает игру: агрессивный maxfps ей больше не применяется."""
+    key = str(exe_path)
+    data = _load_all()
+    cur = data.get(key, {})
+    cur["maxfps_off"] = True
+    cur["maxfps_off_reason"] = reason
+    data[key] = cur
+    _save_all(data)
+
+
+def try_maxfps_rollback(exe_path, log_path, rc):
+    """Игра с активным maxfps упала рано -> отключаем агрессивное ДЛЯ НЕЁ,
+    сообщаем и один раз перезапускаем без него."""
+    from modules import smooth
+    if not smooth.maxfps_active():
+        return False
+    key = str(exe_path)
+    if get_fixes(exe_path).get("maxfps_off"):
+        return False
+    if key in _maxfps_rolled:
+        return False
+    _maxfps_rolled.add(key)
+    mark_maxfps_off(exe_path, f"раннее падение (код {rc})")
+    warn(f"maxfps мог уронить '{Path(exe_path).stem}' — отключаю агрессивные флаги ДЛЯ ЭТОЙ ИГРЫ.")
+    hint("Игра помечена: максимум FPS ей больше не применяется.")
+    try:
+        from modules import launcher
+        info("Перезапускаю без агрессивного maxfps...")
+        launcher.launch(Path(exe_path))
+        return True
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/maxfps-rollback")
+        return False
 
 
 def try_autofix(exe_path, log_path):

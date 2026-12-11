@@ -350,24 +350,24 @@ def maxfps_active():
     return bool(getattr(state, "MAXFPS_MODE", ""))
 
 
-def dxvk_conf_text():
+def dxvk_conf_text(allow_maxfps=True):
     """Содержимое нашего dxvk.conf: GPL всегда + vsync-off только в maxfps."""
     text = DXVK_CONF_MARKER + " Graphics Pipeline Library (DXVK 2.x)\n" + GPL_LINE
-    if maxfps_active():
+    if maxfps_active() and allow_maxfps:
         text += (DXVK_CONF_MARKER + " maxfps: vsync off (возможны разрывы кадра)\n"
                  + VSYNC_OFF_LINES)
     return text
 
 
-def dxvk_conf_inline():
+def dxvk_conf_inline(allow_maxfps=True):
     """То же строкой для DXVK_CONFIG (формат «opt = val; opt = val»)."""
     opts = ["dxvk.enableGraphicsPipelineLibrary = True"]
-    if maxfps_active():
+    if maxfps_active() and allow_maxfps:
         opts += ["dxgi.syncInterval = 0", "d3d9.presentInterval = 0"]
     return "; ".join(opts)
 
 
-def _ensure_dxvk_conf():
+def _ensure_dxvk_conf(allow_maxfps=True):
     """dxvk.conf: GPL (DXVK 2.x) + vsync-off в профиле maxfps. Идемпотентно.
 
     GPL уменьшает фризы при компиляции шейдеров. Опция игнорируется
@@ -375,8 +375,8 @@ def _ensure_dxvk_conf():
     Чужой (пользовательский) dxvk.conf сохраняем в dxvk.conf.bak — его
     вернёт reset_dxvk_conf() при выключении maxfps.
     """
-    conf = CACHE_DIR / "dxvk.conf"
-    text = dxvk_conf_text()
+    conf = CACHE_DIR / ("dxvk.conf" if allow_maxfps else "dxvk.safe.conf")
+    text = dxvk_conf_text(allow_maxfps)
     try:
         if conf.exists():
             old = conf.read_text(encoding="utf-8")
@@ -418,7 +418,7 @@ def _warn_gplasync_once():
              "шейдеров; работает только на async-форках DXVK")
 
 
-def smooth_env(use_dxvk=True, exe_path=None, hud=""):
+def smooth_env(use_dxvk=True, exe_path=None, hud="", allow_maxfps=True):
     """Единый набор оптимизаций для ЛЮБОЙ Wine-игры."""
     env = get_wine_env(use_dxvk=use_dxvk, exe_path=exe_path)
     raise_fd_limit()
@@ -432,7 +432,7 @@ def smooth_env(use_dxvk=True, exe_path=None, hud=""):
     except Exception as e:
         debug.dbg_exc(e, "smooth/vulkan-env")
     env.setdefault("WINEDEBUG", "-all")
-    if maxfps_active():
+    if maxfps_active() and allow_maxfps:
         # fixme-спам Wine реально ест FPS: в maxfps глушим принудительно,
         # даже если WINEDEBUG задан в окружении пользователя.
         env["WINEDEBUG"] = "-all"
@@ -463,12 +463,12 @@ def smooth_env(use_dxvk=True, exe_path=None, hud=""):
     if use_dxvk:
         env["DXVK_STATE_CACHE"] = "1"
         try:
-            conf = _ensure_dxvk_conf()
+            conf = _ensure_dxvk_conf(allow_maxfps)
             env["DXVK_CONFIG_FILE"] = str(conf)
-            env.setdefault("DXVK_CONFIG", dxvk_conf_inline())
+            env.setdefault("DXVK_CONFIG", dxvk_conf_inline(allow_maxfps))
         except Exception as e:
             debug.dbg_exc(e, "smooth/dxvk-conf")
-        if getattr(state, "USE_DXVK_GPLASYNC", False):
+        if getattr(state, "USE_DXVK_GPLASYNC", False) and allow_maxfps:
             env["DXVK_ASYNC"] = "1"
             _warn_gplasync_once()
     # LAA для 32-битных exe: старые игры упираются в 2 ГБ адресного пространства.

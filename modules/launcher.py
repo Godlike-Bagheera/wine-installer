@@ -377,7 +377,7 @@ def _tts_say(text):
         subprocess.Popen([spd, text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception as e:
         debug.dbg_exc(e, "launcher")
-def _build_cmd(path, use_gm, wine_bin=None, allow_gamescope=True):
+def _build_cmd(path, use_gm, wine_bin=None, allow_gamescope=True, allow_maxfps=True):
     wb = str(wine_bin or WINE_BIN)
     suffix = path.suffix.lower()
     if suffix == ".lnk":
@@ -397,7 +397,7 @@ def _build_cmd(path, use_gm, wine_bin=None, allow_gamescope=True):
             gs = gs_mod.download_gamescope(silent=False)
         if gs:
             fsr = getattr(state, "USE_GAMESCOPE_FSR", False)
-            tearing = bool(getattr(state, "MAXFPS_MODE", "")) and gs_mod.supports_flag(gs)
+            tearing = bool(getattr(state, "MAXFPS_MODE", "")) and allow_maxfps and gs_mod.supports_flag(gs)
             base_cmd = [gs] + gs_mod.build_wrapper(base_cmd, fsr=fsr, tearing=tearing)
         else:
             warn("gamescope не найден и portable не скачался — запускаю без него")
@@ -455,9 +455,11 @@ def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
         except Exception as e:
             debug.dbg_exc(e, "finalize/show_log")
         _tts_say(f"{path.stem} завершилась с ошибкой")
+        from modules import autofix
+        if autofix.try_maxfps_rollback(path, log_path, rc):
+            return
         if getattr(state, "AUTOFIX_GAMES", False):
             try:
-                from modules import autofix
                 autofix.try_autofix(path, log_path)
             except Exception as e:
                 debug.dbg_exc(e, "_finalize_game/autofix")
@@ -608,6 +610,8 @@ def launch(path, engine=None):
     dxvk_off = bool(fixes.get("dxvk_off"))
     wine_alt = bool(fixes.get("wine_alt"))
     sync_off = bool(fixes.get("sync_off"))
+    maxfps_off = bool(fixes.get("maxfps_off"))
+    allow_mf = not maxfps_off
     prefix = get_wine_env(exe_path=path)["WINEPREFIX"]
     launch_problems = []
     if not dxvk_off:
@@ -649,13 +653,17 @@ def launch(path, engine=None):
     print()
     _tts_say(f"Запускаю {path.stem}")
 
-    wine_env = smooth_env(use_dxvk=not dxvk_off, exe_path=path)
+    if maxfps_off:
+        from modules.smooth import maxfps_active
+        if maxfps_active():
+            info("maxfps отключён для этой игры (прошлое раннее падение)")
+    wine_env = smooth_env(use_dxvk=not dxvk_off, exe_path=path, allow_maxfps=allow_mf)
     if sync_off:
         wine_env["WINEESYNC"] = "0"
         wine_env["WINEFSYNC"] = "0"
         info("esync/fsync отключены для этой игры (автофикс: сбой синхронизации)")
     pre_launch()
-    cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None))
+    cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None), allow_maxfps=allow_mf)
     debug.dbg(f"Launch: {cmd}")
     start_time = time.time()
     try:
@@ -686,7 +694,7 @@ def launch(path, engine=None):
         _drain_and_close(proc, logf)
         warn(f"gamescope умер сразу (код {early_rc}) — один повтор БЕЗ gamescope.")
         cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None),
-                         allow_gamescope=False)
+                         allow_gamescope=False, allow_maxfps=allow_mf)
         start_time = time.time()
         try:
             logf = open(log_path, "w", encoding="utf-8", errors="replace")

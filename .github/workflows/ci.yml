@@ -68,3 +68,4 @@ jobs:
           python tests/test_maxfps_profile.py
           python tests/test_download_fixes.py
           python tests/test_launch_errors.py
+          python tests/test_maxfps_rollback.py
