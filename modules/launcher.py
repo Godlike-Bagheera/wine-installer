@@ -29,18 +29,23 @@ from modules.gamemode import gamemode_available
 from modules import gamestate
 
 
+_taken_names = set()
+
+
 def _unique_name(stem):
-    """Уникальное имя процесса в реестре: game, game#2, game#3 ..."""
-    if stem not in gamestate.running() and stem not in getattr(_taken_names, "s", set()):
+    """Уникальное имя процесса в реестре: game, game#2, game#3 ...
+
+    Учитывает и живые процессы, и зарезервированные имена (_taken_names):
+    раньше тут стоял getattr(_taken_names, "s", set()) — у обычного set нет
+    атрибута "s", резерв всегда был пуст и два запуска одного exe подряд
+    могли столкнуться в реестре (второй затирал первого)."""
+    taken = set(gamestate.running()) | _taken_names
+    if stem not in taken:
         return stem
-    taken = set(gamestate.running()) | getattr(_taken_names, "s", set())
     i = 2
     while f"{stem}#{i}" in taken:
         i += 1
     return f"{stem}#{i}"
-
-
-_taken_names = set()
 
 
 def stop_all_games():
@@ -171,7 +176,14 @@ def get_log_path(exe_path):
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d_%H%M%S")
     name = re.sub(r"[^\w\-]", "_", exe_path.stem)[:40]
-    return LOG_DIR / f"{name}_{stamp}.log"
+    p = LOG_DIR / f"{name}_{stamp}.log"
+    # Два запуска одного exe в одну секунду (batch/быстрый рестарт) не должны
+    # затирать лог друг друга — добавляем суффикс _2, _3, ...
+    i = 2
+    while p.exists():
+        p = LOG_DIR / f"{name}_{stamp}_{i}.log"
+        i += 1
+    return p
 
 
 def show_log(log_path, lines=40):
@@ -728,6 +740,10 @@ def launch(path, engine=None):
         except Exception as e:
             debug.dbg_exc(e, "launch/retry-Popen")
             err(f"Ошибка запуска без gamescope: {e}")
+            try:
+                logf.close()
+            except Exception:
+                pass
             post_launch()
             update_history(path, status="crash", duration=time.time() - start_time)
             return
@@ -747,6 +763,10 @@ def launch(path, engine=None):
         return
     if proc.stdout is None:
         # крайне маловероятно; фиксируем как обычный фоновый процесс без лога
+        try:
+            logf.close()
+        except Exception:
+            pass
         name = _unique_name(path.stem)
         gamestate.register(name, proc, path, log=log_path)
         _taken_names.add(name)

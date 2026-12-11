@@ -351,9 +351,11 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
                 debug.dbg_exc(e, "download")
             existing = 0
             try:
-                req = urllib.request.Request(
-                    url, headers={"User-Agent": "Mozilla/5.0"}
-                )
+                # Сохраняем Accept/Authorization (api.github.com-ассет без
+                # Accept: application/octet-stream отдаёт JSON-метаданные
+                # вместо файла) — убираем только Range.
+                retry_headers = {k: v for k, v in headers.items() if k != "Range"}
+                req = urllib.request.Request(url, headers=retry_headers)
                 r = open_checked(req, CONNECT_TIMEOUT)
             except Exception as e2:
                 debug.dbg_exc(e2, f"connect-no-range/{name}")

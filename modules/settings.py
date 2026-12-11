@@ -85,8 +85,23 @@ def load_history():
         # Битые записи (не-dict / без path) не должны ронять games/history
         if not isinstance(data["games"], list):
             data["games"] = []
-        data["games"] = [g for g in data["games"]
-                         if isinstance(g, dict) and g.get("path")]
+        clean = []
+        for g in data["games"]:
+            if not (isinstance(g, dict) and g.get("path")):
+                continue
+            # Битые/ручные значения ("count": "oops", "last": null) не должны
+            # ронять update_history при следующем запуске игры.
+            for k in ("count", "total_seconds"):
+                try:
+                    g[k] = int(g.get(k, 0))
+                except (TypeError, ValueError):
+                    g[k] = 0
+            try:
+                g["last"] = float(g.get("last", 0))
+            except (TypeError, ValueError):
+                g["last"] = 0.0
+            clean.append(g)
+        data["games"] = clean
         return data
     except Exception:
         return {"games": [], "last_game": None}
