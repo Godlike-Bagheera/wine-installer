@@ -40,8 +40,10 @@ print("== A. game_search_roots ==")
 desk_ru = HOME / "Рабочий стол"
 disk_d_cyr = desk_ru / "Диск Д"
 disk_d_cyr.mkdir(parents=True)
-mnt = tmp / "mnt"; mnt.mkdir()
-vol_d = tmp / "vol_d"; vol_d.mkdir()
+mnt = tmp / "mnt"
+mnt.mkdir()
+vol_d = tmp / "vol_d"
+vol_d.mkdir()
 old_cwd = os.getcwd()
 os.chdir(str(tmp))
 with mock.patch.object(launcher, "_mount_roots", return_value=[mnt]), \
@@ -76,8 +78,10 @@ check("служебный каталог пропущен", "n.exe" not in names
 check("папка только с setup.exe пропущена", not any(p.parent.name == "OnlySetup" for p in games))
 
 print("== C. недоступная точка ==")
-bad = tmp / "bad"; bad.mkdir()
-good = tmp / "good"; touch_exe(good / "G" / "g.exe")
+bad = tmp / "bad"
+bad.mkdir()
+good = tmp / "good"
+touch_exe(good / "G" / "g.exe")
 
 
 def walk_guard(root, *a, **kw):

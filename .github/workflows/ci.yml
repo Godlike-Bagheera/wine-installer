@@ -84,3 +84,4 @@ jobs:
           python tests/test_doctor.py
           python tests/test_diskd_search.py
           python tests/test_steamfix_auto.py
+          python tests/test_preflight_wait.py

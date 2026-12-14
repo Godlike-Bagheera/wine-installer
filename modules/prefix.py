@@ -234,6 +234,49 @@ def kill_wineserver(exe_path=None):
         return False
 
 
+# ── Ожидание чужого wineboot: не стартуем поверх незавершённого создания ──
+_BOOT_WAIT_S = 300      # сколько ждём чужой boot
+_BOOT_POLL_S = 2        # интервал опроса готовности
+_BOOT_STALE_S = 600     # lock старше этого — считаем протухшим
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _boot_lock_path(prefix):
+    return prefix / ".wineboot_lock"
+
+
+def _read_boot_lock(prefix):
+    try:
+        raw = _boot_lock_path(prefix).read_text(encoding="utf-8").strip()
+        pid_s, ts_s = raw.split(",", 1)
+        return int(pid_s), float(ts_s)
+    except (OSError, ValueError):
+        return None
+
+
+def _wait_other_boot(prefix, system32, marker):
+    """Ждём, пока другой процесс доделает префикс. True — готов."""
+    info("Префикс уже создаётся другим процессом — жду завершения…")
+    deadline = time.time() + _BOOT_WAIT_S
+    while time.time() < deadline:
+        if marker.exists() and system32.exists():
+            ok("Префикс готов (дождались другого процесса)")
+            return True
+        time.sleep(_BOOT_POLL_S)
+    return False
+
+
 def ensure_prefix(force_boot=False, exe_path=None):
     prefix = get_prefix_path(exe_path)
     system32 = prefix / "drive_c" / "windows" / "system32"
@@ -242,6 +285,17 @@ def ensure_prefix(force_boot=False, exe_path=None):
     if marker.exists() and system32.exists() and not force_boot:
         return True
 
+    # Чужой незавершённый boot: живой lock — ждём, а не стартуем поверх.
+    lock = _read_boot_lock(prefix)
+    if lock:
+        pid, ts = lock
+        if (pid != os.getpid() and _pid_alive(pid)
+                and (time.time() - ts) < _BOOT_STALE_S):
+            if _wait_other_boot(prefix, system32, marker):
+                return True
+            err("Другой процесс не завершил создание префикса — запуск отложен")
+            return False
+
     if not system32.exists():
         if state.USE_PER_GAME_PREFIX and exe_path is not None:
             info(f"{BOLD}Создаю отдельную «бутылку» для {Path(exe_path).stem} (1–3 минуты)...{RESET}")
@@ -249,6 +303,12 @@ def ensure_prefix(force_boot=False, exe_path=None):
             info(f"{BOLD}Создаю Wine-префикс (1–3 минуты)...{RESET}")
     else:
         info(f"{BOLD}Обновляю Wine-префикс...{RESET}")
+
+    try:
+        prefix.mkdir(parents=True, exist_ok=True)
+        _boot_lock_path(prefix).write_text(f"{os.getpid()},{time.time()}", encoding="utf-8")
+    except OSError as e:
+        debug.dbg_exc(e, "ensure_prefix/lock")
 
     try:
         subprocess.run(
@@ -261,6 +321,11 @@ def ensure_prefix(force_boot=False, exe_path=None):
         debug.dbg_exc(e, "ensure_prefix/wineboot")
         err(f"wineboot не сработал: {e}")
         return False
+    finally:
+        try:
+            _boot_lock_path(prefix).unlink(missing_ok=True)
+        except OSError:
+            pass
 
     if system32.exists():
         try:
@@ -272,7 +337,6 @@ def ensure_prefix(force_boot=False, exe_path=None):
 
     err("Префикс не создан")
     return False
-
 
 def get_minecraft_game_path():
     return str(
