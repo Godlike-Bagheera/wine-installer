@@ -85,3 +85,6 @@ jobs:
           python tests/test_diskd_search.py
           python tests/test_steamfix_auto.py
           python tests/test_preflight_wait.py
+          python tests/test_help_history.py
+          python tests/test_hud_overlay.py
+          python tests/test_maxfps_audit.py

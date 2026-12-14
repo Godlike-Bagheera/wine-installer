@@ -149,6 +149,15 @@ def render_short(registry, args_registry, exit_commands):
     width = max((len(c) for c, _ in rows), default=0)
     for c, d in rows:
         print(f"  {CYAN}{c.ljust(width)}{RESET} — {d}")
+    try:
+        from pathlib import Path
+        from modules.settings import load_history
+        top = [Path(g["path"]).stem for g in load_history().get("games", [])[:4]
+               if isinstance(g, dict) and g.get("path")]
+        if top:
+            hint("Частые из истории: " + ", ".join(top) + " (номер или !! для запуска)")
+    except Exception:
+        pass
     hint("help all — все команды; help <категория>: игры, fps, minecraft, сеть, система")
     hint("help <слово> — поиск; запуск игры: имя .exe, номер из истории или !!")
     print()

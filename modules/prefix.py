@@ -45,6 +45,11 @@ def get_wine_env(use_dxvk=True, exe_path=None):
         try:
             from modules import mangohud
             mangohud.ensure_config()
+            for k, v in mangohud.overlay_env(mangohud.detect_mangohud()).items():
+                if k in ("LD_PRELOAD", "LD_LIBRARY_PATH") and env.get(k):
+                    env[k] = v + ":" + env[k]
+                else:
+                    env[k] = v
         except Exception as e:
             debug.dbg_exc(e, "prefix/mangohud-conf")
     return env

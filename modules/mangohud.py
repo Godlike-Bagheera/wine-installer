@@ -127,3 +127,24 @@ def cmd_hud(arg=""):
             hint(admin_hint())
         hint("hud dxvk on|off|status — счётчик FPS; hud on|off|config — MangoHud")
     return True
+
+
+def overlay_env(found):
+    """Env для portable libMangoHud.so: OpenGL через LD_PRELOAD (dlsym-вариант
+    предпочтительнее), Vulkan через явный слой (MangoHud.json рядом). Бинарь
+    mangohud сам всё делает (препендится в _build_cmd) — для него env не нужен."""
+    from pathlib import Path
+    env = {}
+    if not found:
+        return env
+    p = Path(found)
+    if p.name == "mangohud":
+        return env
+    if p.suffix == ".so" or "libMangoHud" in p.name:
+        dlsym = p.with_name("libMangoHud_dlsym.so")
+        env["LD_PRELOAD"] = str(dlsym if dlsym.exists() else p)
+        env["LD_LIBRARY_PATH"] = str(p.parent)
+        if p.with_name("MangoHud.json").exists():
+            env["VK_LAYER_PATH"] = str(p.parent)
+            env["VK_INSTANCE_LAYERS"] = "VK_LAYER_MANGOHUD_overlay"
+    return env

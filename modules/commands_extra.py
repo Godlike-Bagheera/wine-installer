@@ -249,6 +249,10 @@ def cmd_maxfps(arg=""):
     from modules.gamescope import find_gamescope
     if not find_gamescope():
         hint("gamescope: portable AppImage скачается при первом запуске игры (без root)")
+    from modules.smooth import governor_hint
+    gh = governor_hint()
+    if gh:
+        hint(gh)
     repeat = "maxfps fsr" if mode == "fsr" else "maxfps"
     hint(f"Повтори «{repeat}» — выключить и вернуть настройки как были")
     return True

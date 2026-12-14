@@ -758,3 +758,19 @@ def cmd_fps(arg=""):
         ok("Мешает: ничего критичного не найдено")
     hint("Запускай игру как обычно — оптимизации применятся сами")
     return True
+
+
+def governor_hint():
+    """Подсказка про CPU governor. Смена требует root — лаунчер сам НЕ меняет,
+    только советует админ-команду. None если governor уже performance или
+    cpufreq недоступен (виртуалка/нет драйвера)."""
+    from pathlib import Path
+    try:
+        cur = Path("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor").read_text(
+            encoding="utf-8").strip()
+    except OSError:
+        return None
+    if cur == "performance":
+        return None
+    return (f"CPU governor сейчас «{cur}». Для максимума FPS админ может: "
+            "sudo cpupower frequency-set -g performance (нужен root — лаунчер сам не меняет)")
