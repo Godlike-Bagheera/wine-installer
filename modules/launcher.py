@@ -186,6 +186,27 @@ def get_log_path(exe_path):
     return p
 
 
+# Known-шум, который прячем из ПОКАЗЫВАЕМОГО хвоста (полный лог на диске цел).
+_LOG_NOISE = (
+    "max system bytes", "system bytes", "in use bytes",
+    "failed to create dri2 screen", "libgamemodeauto", "elf_search_auxv",
+    "LD_PRELOAD",
+)
+_MEANINGFUL_RE = re.compile(
+    r"\berr:|\bwine:|Unhandled|page fault|not found|failed to load", re.I)
+_winedbg_retried = set()
+
+
+def _is_log_noise(line):
+    return any(p in line for p in _LOG_NOISE)
+
+
+def meaningful_log_lines(content):
+    """Осмысленные строки падения (err:/wine:/Unhandled/page fault/...) без шума."""
+    return [l for l in content.splitlines()
+            if not _is_log_noise(l) and _MEANINGFUL_RE.search(l)]
+
+
 def show_log(log_path, lines=40):
     from modules.colors import DIM
     if not log_path.exists() or log_path.stat().st_size == 0:
@@ -193,13 +214,16 @@ def show_log(log_path, lines=40):
         return
     try:
         content = log_path.read_text(encoding="utf-8", errors="replace")
-        tail = content.splitlines()[-lines:]
+        visible = [l for l in content.splitlines() if not _is_log_noise(l)]
+        tail = visible[-lines:]
         print(f"{DIM}{'─' * 60}{RESET}")
         print(f"{BOLD}Последние {len(tail)} строк лога:{RESET}")
         print(f"{DIM}{'─' * 60}{RESET}")
         for line in tail:
             print(line)
         print(f"{DIM}{'─' * 60}{RESET}")
+        if not meaningful_log_lines(content):
+            warn("Осмысленных строк нет — лог заглушен WINEDEBUG=-all.")
         hint(f"Полный лог: {log_path}")
     except Exception as e:
         debug.dbg_exc(e, "show_log")
@@ -558,7 +582,7 @@ def _is_elf_binary(path):
         return False
 
 
-def launch(path, engine=None):
+def launch(path, engine=None, _winedbg=None):
     """Запуск игры в фоновом режиме: терминал сразу свободен для команд.
 
     engine="native" — запускать бинарник напрямую (Prism Launcher и другие
@@ -714,6 +738,8 @@ def launch(path, engine=None):
     if not allow_gs:
         info("gamescope отключён для этой игры (прошлое раннее падение)")
     wine_env = smooth_env(use_dxvk=not dxvk_off, exe_path=path, allow_maxfps=allow_mf)
+    if _winedbg:
+        wine_env["WINEDEBUG"] = _winedbg
     if sync_off:
         wine_env["WINEESYNC"] = "0"
         wine_env["WINEFSYNC"] = "0"
@@ -785,6 +811,19 @@ def launch(path, engine=None):
         post_launch()
         err(f"Игра '{path.stem}' завершилась сразу (код {early_rc}).")
         show_log(log_path, lines=30)
+        try:
+            _logtxt = log_path.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            _logtxt = ""
+        if (wine_env.get("WINEDEBUG") == "-all" and not meaningful_log_lines(_logtxt)
+                and str(path) not in _winedbg_retried):
+            _winedbg_retried.add(str(path))
+            warn("Лог заглушен WINEDEBUG=-all — один повтор с логом Wine (+seh,+loaddll).")
+            try:
+                launch(path, _winedbg="+seh,+loaddll")
+            except Exception as e:
+                debug.dbg_exc(e, "launch/winedbg-retry")
+            return
         update_history(path, status="crash", duration=time.time() - start_time)
         if getattr(state, "AUTOFIX_GAMES", False):
             try:

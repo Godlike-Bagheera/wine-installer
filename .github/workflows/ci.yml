@@ -72,6 +72,7 @@ jobs:
           python tests/test_maxfps_profile.py
           python tests/test_download_fixes.py
           python tests/test_launch_errors.py
+          python tests/test_log_quiet.py
           python tests/test_maxfps_rollback.py
           python tests/test_mc_debts.py
           python tests/test_hud.py
