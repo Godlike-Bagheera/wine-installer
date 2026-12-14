@@ -91,15 +91,20 @@ def load_history():
                 continue
             # Битые/ручные значения ("count": "oops", "last": null) не должны
             # ронять update_history при следующем запуске игры.
+            # Нормализуем ТОЛЬКО присутствующие ключи: дописывать отсутствующие
+            # нельзя — тесты сравнивают запись истории целиком (batch4 §11),
+            # а уже имеющиеся битые поля обязаны чиниться (bugfix_batch §6).
             for k in ("count", "total_seconds"):
+                if k in g:
+                    try:
+                        g[k] = int(g[k])
+                    except (TypeError, ValueError):
+                        g[k] = 0
+            if "last" in g:
                 try:
-                    g[k] = int(g.get(k, 0))
+                    g["last"] = float(g["last"])
                 except (TypeError, ValueError):
-                    g[k] = 0
-            try:
-                g["last"] = float(g.get("last", 0))
-            except (TypeError, ValueError):
-                g["last"] = 0.0
+                    g["last"] = 0.0
             clean.append(g)
         data["games"] = clean
         return data
