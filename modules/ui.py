@@ -181,7 +181,6 @@ COMMAND_REGISTRY = {
     "debugreport": cmd_debugreport, "отладка": cmd_debugreport,
     "bootstrap": cmd_bootstrap,
     "doctor": cmd_doctor, "здоровье": cmd_doctor,
-    "games": lambda a="": cmd_games_list(), "игры": lambda a="": cmd_games_list(),
     "minecraft": lambda a="": cmd_minecraft(), "майнкрафт": lambda a="": cmd_minecraft(),
     "fo": lambda a="": setup_fabulously_optimized(),
     "майнкрафт fo": lambda a="": setup_fabulously_optimized(),
@@ -327,6 +326,10 @@ def _cmd_maxfps(a=""):
 # Обёртки (_cmd_*) нужны, чтобы monkeypatch в тестах (ui.cmd_stopgame = ...)
 # продолжал работать: ссылка берётся в момент вызова, а не в момент импорта.
 ARGS_COMMANDS = {
+    # games/игры: без аргумента — нуларный вызов (контракт test_fixes),
+    # с аргументом передаём его (номер игры / «скан»).
+    "games": lambda a="": cmd_games_list(a) if a else cmd_games_list(),
+    "игры": lambda a="": cmd_games_list(a) if a else cmd_games_list(),
     "help": cmd_help, "?": cmd_help, "помощь": cmd_help, "справка": cmd_help,
     "fix": cmd_fix,
     "settings": cmd_settings, "настройки": cmd_settings,

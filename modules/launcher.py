@@ -148,13 +148,35 @@ def cmd_waitgame(arg=""):
     return True
 
 
-def cmd_games_list():
-    """Команда games — история + активные."""
+def cmd_games_list(arg=""):
+    """Команда games — найденные игры (games <номер> — запуск) + история.
+
+    games скан — принудительный перескан корней («Диск D», тома, столы).
+    Без аргумента показывает нумерованный список найденного и историю.
+    """
+    arg = (arg or "").strip().lower()
+    refresh = arg in ("скан", "scan", "обновить", "rescan")
+    found = scan_games(refresh=refresh)
+    if arg.isdigit():
+        n = int(arg)
+        if 1 <= n <= len(found):
+            launch(found[n - 1])
+        else:
+            err(f"Нет игры #{n} (games скан — обновить список)")
+        return True
+    print(f"\n{BOLD}═══ ИГРЫ ═══{RESET}")
+    if found:
+        print("  Найдены на дисках (games <номер> — запустить):")
+        for i, p in enumerate(found, 1):
+            print(f"  {i}) {p.name}  [{p.parent}]")
+    else:
+        info("Игры не найдены (games скан — поискать заново).")
     data = load_history()
     games_hist = data.get("games", [])
     active = gamestate.running()
-    print(f"\n{BOLD}═══ ИГРЫ ═══{RESET}")
-    if not games_hist:
+    if games_hist:
+        print("\n  История (номер или !! — запустить снова):")
+    else:
         info("История пуста.")
     for i, g in enumerate(games_hist, 1):
         p = Path(g["path"])
@@ -168,7 +190,7 @@ def cmd_games_list():
         print("\n  Активные прямо сейчас:")
         for line in gamestate.status_lines():
             print(line)
-    hint("Номер или !! — запустить снова; stopgame — остановить.")
+    hint("games <номер> — запуск найденной; games скан — перескан; stopgame — остановить.")
     return True
 
 
@@ -352,6 +374,146 @@ def _pick_game_exe(folder):
     return [pool[0]]
 
 
+# ── Поиск игр по всем корням («Диск D», съёмные тома, рабочие столы) ──────
+
+# Системные/служебные каталоги, которые не сканируем (в т.ч. на NTFS-томах).
+_SCAN_SKIP_DIRS = set(EXCLUDE_DIRS) | {
+    "System Volume Information", "$RECYCLE.BIN", "$Recycle.Bin",
+    "lost+found", "proc", "sys", "dev", "run", "boot", "etc", "usr",
+    "var", "lib", "lib64", "sbin",
+}
+
+# Кэш результатов сканирования (список Path). Живёт в модуле до refresh=True.
+_scan_cache = None
+
+
+def _mount_roots():
+    """Существующие точки монтирования съёмных томов (без root)."""
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    roots = [Path("/mnt")]
+    if user:
+        roots += [Path("/media/" + user), Path("/run/media/" + user)]
+    else:
+        roots += [Path("/media"), Path("/run/media")]
+    return [r for r in roots if r.is_dir()]
+
+
+def _xdg_desktop():
+    """Рабочий стол по XDG (xdg-user-dir DESKTOP); None если утилиты нет."""
+    exe = shutil.which("xdg-user-dir")
+    if not exe:
+        return None
+    try:
+        r = subprocess.run([exe, "DESKTOP"], capture_output=True,
+                           text=True, timeout=3)
+        p = Path(r.stdout.strip()).expanduser()
+        if r.returncode == 0 and p.is_dir():
+            return p
+    except Exception as e:
+        debug.dbg_exc(e, "launcher/xdg-desktop")
+    return None
+
+
+def game_search_roots():
+    """Все корни поиска игр. Лаунчер может лежать ГДЕ УГОДНО — корни от его
+    расположения не зависят: приоритетные папки + рабочие столы (XDG/рус/англ)
+    + «Диск D/Д/_D/_Д» на каждом столе + worlds.find_disk_d() + тома
+    /mnt, /media/$USER, /run/media/$USER. Дедуп по resolve(), только живые.
+    """
+    from modules import worlds
+    from modules.config import DESKTOP_DIRS
+    seen = set()
+    roots = []
+
+    def add(p):
+        if p is None:
+            return
+        try:
+            p = Path(p)
+            if not p.is_dir():
+                return
+            key = str(p.resolve())
+        except (OSError, RuntimeError):
+            return
+        if key not in seen:
+            seen.add(key)
+            roots.append(p)
+
+    for p in PRIORITY_DIRS:
+        add(p)
+    desks = list(DESKTOP_DIRS)
+    xdg = _xdg_desktop()
+    if xdg is not None:
+        desks.append(xdg)
+    for d in desks:
+        add(d)
+    labels = ("Диск D", "Диск Д", "Диск_D", "Диск_Д",
+              "Disk D", "Disk_D", "_D", "_Д", "D")
+    low_labels = {"диск d", "диск д", "диск_d", "диск_д",
+                  "disk d", "disk_d", "_d", "_д"}
+    for d in desks:
+        if not d.is_dir():
+            continue
+        for label in labels:
+            add(d / label)
+        try:
+            for f in d.iterdir():
+                try:
+                    if f.is_dir() and f.name.lower().strip() in low_labels:
+                        add(f)
+                except OSError:
+                    continue
+        except OSError:
+            pass
+    add(worlds.find_disk_d())
+    add(HOME / "Диск D")
+    add(HOME / "Диск Д")
+    for r in _mount_roots():
+        add(r)
+    return roots
+
+
+def scan_games(refresh=False):
+    """Папки с играми во всех корнях: главный .exe через _pick_game_exe.
+
+    Глубина ≤10; системные/служебные и dot-каталоги пропускаются; недоступные
+    точки не роняют скан. Папка только с установщиками пропускается, но её
+    подпапки обходятся. Результат кэшируется в модуле до refresh=True.
+    """
+    global _scan_cache
+    if _scan_cache is not None and not refresh:
+        return list(_scan_cache)
+    found = []
+    seen_exe = set()
+    for root in game_search_roots():
+        base_depth = len(root.parts)
+        try:
+            for cur, dirs, files in os.walk(root):
+                if len(Path(cur).parts) - base_depth >= 10:
+                    dirs[:] = []
+                    continue
+                dirs[:] = [d for d in dirs
+                           if d not in _SCAN_SKIP_DIRS and not d.startswith(".")]
+                good = [f for f in files
+                        if f.lower().endswith(".exe") and not _JUNK_EXE_RE.match(f)]
+                if not good:
+                    continue
+                for p in _pick_game_exe(Path(cur)):
+                    try:
+                        key = str(p.resolve())
+                    except (OSError, RuntimeError):
+                        key = str(p)
+                    if key not in seen_exe:
+                        seen_exe.add(key)
+                        found.append(p)
+                dirs[:] = []  # игра найдена — вглубь её папки не идём
+        except (PermissionError, OSError) as e:
+            debug.dbg_exc(e, "launcher/scan-games")
+            continue
+    _scan_cache = list(found)
+    return list(found)
+
+
 def find_exe(name):
     import sys
     name = _clean_path_input(name)
@@ -388,7 +550,7 @@ def find_exe(name):
     else:
         for ext in SUPPORTED_EXT:
             targets.add(target_name + ext)
-    for base in PRIORITY_DIRS:
+    for base in game_search_roots():
         if base.exists():
             sys.stdout.write(f"\r  ищу в {base}...                    ")
             sys.stdout.flush()

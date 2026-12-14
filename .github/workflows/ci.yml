@@ -82,3 +82,4 @@ jobs:
           python tests/test_bench.py
           python tests/test_hashes.py
           python tests/test_doctor.py
+          python tests/test_diskd_search.py
