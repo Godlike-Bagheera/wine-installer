@@ -86,8 +86,18 @@ cmd_save() {
     local repo; repo="$(find_repo || true)"
     mkdir -p "$STORE" || { warn "нет доступа на запись к $STORE"; return 1; }
     if [ -n "$repo" ]; then
-        rm -rf "$STORE/repo"
-        cp -a "$repo" "$STORE/repo" && log "репо сохранено: $repo -> $STORE/repo"
+        # Источник может быть самим хранилищем (WI_REPO=STORE/repo или симлинк
+        # ~/wine-installer -> STORE/repo после restore) — тогда rm -rf удалял
+        # источник. Сравниваем реальные пути и копирование пропускаем.
+        local rp sp
+        rp="$(realpath "$repo" 2>/dev/null || printf '%s' "$repo")"
+        sp="$(realpath "$STORE/repo" 2>/dev/null || printf '%s' "$STORE/repo")"
+        if [ "$rp" = "$sp" ]; then
+            log "репо уже в хранилище ($repo) — копирование не нужно"
+        else
+            rm -rf "$STORE/repo"
+            cp -a "$repo" "$STORE/repo" && log "репо сохранено: $repo -> $STORE/repo"
+        fi
     else
         warn "репо лаунчера не найдено (WI_REPO?) — пропускаю"
     fi

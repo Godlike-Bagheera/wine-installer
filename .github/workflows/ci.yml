@@ -91,3 +91,4 @@ jobs:
           python tests/test_maxfps_audit.py
           python tests/test_scan_depth.py
           python tests/test_prefix_lock_race.py
+          python tests/test_wiboot_save_self.py

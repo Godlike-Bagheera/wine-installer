@@ -247,6 +247,9 @@ portable в `~/wine-portable`, распаковывает префикс в home
 `~/games`. Токен GitHub берётся из `D/.wi_token` (chmod 600) или переменной
 `WI_TOKEN` и подставляется в `settings.json` (ключ `gh_token`, chmod 600) — в
 коде и репозитории токенов нет. Пути: `WI_D_ROOT`, `WI_REPO`, `WI_PYTHON`.
+`save` безопасен, когда лаунчер уже лежит в хранилище (`WI_REPO=WI-STORE/repo`
+или симлинк `~/wine-installer` после `restore`): источник не удаляется,
+копирование пропускается.
 
 ## Таблица механизмов плавности
 
