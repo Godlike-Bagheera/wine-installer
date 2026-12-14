@@ -290,16 +290,43 @@ def ensure_prefix(force_boot=False, exe_path=None):
     if marker.exists() and system32.exists() and not force_boot:
         return True
 
-    # Чужой незавершённый boot: живой lock — ждём, а не стартуем поверх.
-    lock = _read_boot_lock(prefix)
-    if lock:
-        pid, ts = lock
-        if (pid != os.getpid() and _pid_alive(pid)
-                and (time.time() - ts) < _BOOT_STALE_S):
-            if _wait_other_boot(prefix, system32, marker):
-                return True
-            err("Другой процесс не завершил создание префикса — запуск отложен")
-            return False
+    # Атомарный захват boot-lock: O_CREAT|O_EXCL создаёт файл, только если его
+    # ещё нет — проверка и запись одной операцией. Раньше они были раздельны,
+    # и два одновременных старта оба запускали wineboot поверх друг друга.
+    try:
+        prefix.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        debug.dbg_exc(e, "ensure_prefix/mkdir")
+    for _ in range(5):
+        try:
+            fd = os.open(str(_boot_lock_path(prefix)),
+                         os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            lock = _read_boot_lock(prefix)
+            if lock:
+                pid, ts = lock
+                if (pid != os.getpid() and _pid_alive(pid)
+                        and (time.time() - ts) < _BOOT_STALE_S):
+                    if _wait_other_boot(prefix, system32, marker):
+                        return True
+                    err("Другой процесс не завершил создание префикса — запуск отложен")
+                    return False
+            # lock протух/битый/остался от нас же — снимаем и захватываем заново
+            try:
+                _boot_lock_path(prefix).unlink(missing_ok=True)
+            except OSError:
+                break  # не снять (права?) — работаем без lock, best-effort
+            continue
+        except OSError as e:
+            debug.dbg_exc(e, "ensure_prefix/lock")
+            break
+        else:
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(f"{os.getpid()},{time.time()}")
+            except OSError as e:
+                debug.dbg_exc(e, "ensure_prefix/lock-write")
+            break
 
     if not system32.exists():
         if state.USE_PER_GAME_PREFIX and exe_path is not None:
@@ -308,12 +335,6 @@ def ensure_prefix(force_boot=False, exe_path=None):
             info(f"{BOLD}Создаю Wine-префикс (1–3 минуты)...{RESET}")
     else:
         info(f"{BOLD}Обновляю Wine-префикс...{RESET}")
-
-    try:
-        prefix.mkdir(parents=True, exist_ok=True)
-        _boot_lock_path(prefix).write_text(f"{os.getpid()},{time.time()}", encoding="utf-8")
-    except OSError as e:
-        debug.dbg_exc(e, "ensure_prefix/lock")
 
     try:
         subprocess.run(
