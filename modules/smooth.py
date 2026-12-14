@@ -9,6 +9,7 @@ DXVK не активен (D3D -> OpenGL/wined3d), софтверный Vulkan (l
 оптимизации, которые раньше не применялись вообще.
 """
 import atexit
+import hashlib
 import os
 import re
 import shutil
@@ -450,7 +451,15 @@ def smooth_env(use_dxvk=True, exe_path=None, hud="", allow_maxfps=True):
         env.setdefault("__GL_MaxFramesAllowed", "1")
     if drivers & {"amdgpu", "radeon", "i915", "xe"}:
         env.setdefault("mesa_glthread", "true")
-    env["DXVK_STATE_CACHE_PATH"] = str(CACHE_DIR / "dxvk")
+    # Постоянный per-game кэш шейдеров DXVK: второй запуск той же игры читает
+    # свой кэш (без фризов), разные игры не перетирают кэш друг друга.
+    if exe_path is not None:
+        _stem = re.sub(r"[^\w\-]", "_", Path(exe_path).stem)[:40]
+        _digest = hashlib.sha1(str(Path(exe_path).resolve()).encode("utf-8")).hexdigest()[:8]
+        _dxvk_cache = CACHE_DIR / "dxvk" / f"{_stem}-{_digest}"
+    else:
+        _dxvk_cache = CACHE_DIR / "dxvk"
+    env["DXVK_STATE_CACHE_PATH"] = str(_dxvk_cache)
     env.setdefault("DXVK_LOG_LEVEL", "warn")
     if hud:
         env["DXVK_HUD"] = hud
@@ -459,6 +468,10 @@ def smooth_env(use_dxvk=True, exe_path=None, hud="", allow_maxfps=True):
             (CACHE_DIR / sub).mkdir(parents=True, exist_ok=True)
         except Exception as e:
             debug.dbg_exc(e, "smooth/cache")
+    try:
+        _dxvk_cache.mkdir(parents=True, exist_ok=True)
+    except Exception as e:
+        debug.dbg_exc(e, "smooth/cache-pergame")
     # --- Антифриз: GPL + кэш шейдеров + LAA (этап 3) ---
     if use_dxvk:
         env["DXVK_STATE_CACHE"] = "1"
