@@ -99,9 +99,19 @@ def _save_all(data):
         debug.dbg_exc(e, "autofix/save")
 
 
+def _key(exe_path):
+    """Единый ключ per-game фиксов: resolve(), как у префикса (get_prefix_path).
+
+    Иначе игра, запущенная через симлинк ~/games и по реальному пути с D,
+    имела бы РАЗНЫЕ ключи, и пометки gamescope_off/maxfps_off/steam_appid не
+    действовали бы при другом представлении пути (игра снова падала).
+    """
+    return str(Path(exe_path).resolve())
+
+
 def get_fixes(exe_path):
     """Сохранённые фиксы для exe (verbs/dxvk_off/wine_alt) или {}."""
-    return _load_all().get(str(exe_path), {})
+    return _load_all().get(_key(exe_path), {})
 
 
 def plan_from_log(log_path):
@@ -169,7 +179,7 @@ def apply_plan(exe_path, plan):
     """
     if not _has_fixes(plan):
         return False
-    key = str(exe_path)
+    key = _key(exe_path)
     data = _load_all()
     cur = data.get(key, {})
     verbs = list(cur.get("verbs", []))
@@ -230,7 +240,7 @@ _maxfps_rolled = set()
 
 def set_fix(exe_path, key, value):
     """Запоминает per-game значение (например steam_appid) в gamefixes.json."""
-    k = str(exe_path)
+    k = _key(exe_path)
     data = _load_all()
     cur = data.get(k, {})
     cur[key] = value
@@ -240,7 +250,7 @@ def set_fix(exe_path, key, value):
 
 def mark_maxfps_off(exe_path, reason):
     """Помечает игру: агрессивный maxfps ей больше не применяется."""
-    key = str(exe_path)
+    key = _key(exe_path)
     data = _load_all()
     cur = data.get(key, {})
     cur["maxfps_off"] = True
@@ -251,7 +261,7 @@ def mark_maxfps_off(exe_path, reason):
 
 def mark_gamescope_off(exe_path, reason):
     """Помечает игру: gamescope для неё больше не используется (раннее падение)."""
-    key = str(exe_path)
+    key = _key(exe_path)
     data = _load_all()
     cur = data.get(key, {})
     cur["gamescope_off"] = True
@@ -266,7 +276,7 @@ def try_maxfps_rollback(exe_path, log_path, rc):
     from modules import smooth
     if not smooth.maxfps_active():
         return False
-    key = str(exe_path)
+    key = _key(exe_path)
     if get_fixes(exe_path).get("maxfps_off"):
         return False
     if key in _maxfps_rolled:
@@ -294,7 +304,7 @@ def _tries_count(exe_path):
 
 
 def _bump_tries(exe_path):
-    key = str(exe_path)
+    key = _key(exe_path)
     data = _load_all()
     cur = data.get(key, {})
     cur["autofix_tries"] = _tries_count(exe_path) + 1
@@ -324,7 +334,7 @@ def try_autofix(exe_path, log_path):
     Анти-цикл: персистентный счётчик autofix_tries в gamefixes.json — после
     AUTOFIX_MAX_TRIES попыток для одной игры автофикс больше не применяется.
     """
-    key = str(exe_path)
+    key = _key(exe_path)
     if key in _retried:
         return False
     plan = plan_from_log(log_path)
