@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# wi-boot.sh — персистентность Wine-лаунчера на ПК со сбросом (РЕД ОС 8, без root).
+# После перезагрузки стирается всё, кроме «Диска D». Скрипт живёт на D и
+# восстанавливает лаунчер/префикс/игры в home. Лаунчер НЕ обязан быть на D —
+# restore лишь линкует его (где угодно), игры запускаются с любого пути.
+#   disk | save | restore | play <имя|N>
+# Переопределения: WI_D_ROOT, WI_REPO, WI_PYTHON. Токен: D/.wi_token (600) / WI_TOKEN.
+set -uo pipefail
+
+WI_PYTHON="${WI_PYTHON:-python3}"
+WINE_DIR="$HOME/wine-portable"
+STORE_NAME="WI-STORE"
+
+log()  { printf '[wi-boot] %s\n' "$*"; }
+warn() { printf '[wi-boot][!] %s\n' "$*" >&2; }
+
+find_d() {
+    if [ -n "${WI_D_ROOT:-}" ] && [ -d "${WI_D_ROOT}" ]; then
+        printf '%s\n' "$WI_D_ROOT"; return 0
+    fi
+    local user="${USER:-${LOGNAME:-}}"
+    local desks=("$HOME/Рабочий стол" "$HOME/Desktop")
+    if command -v xdg-user-dir >/dev/null 2>&1; then
+        desks+=("$(xdg-user-dir DESKTOP 2>/dev/null)")
+    fi
+    local labels=("Диск D" "Диск Д" "Диск_D" "Диск_Д" "Disk D" "Disk_D" "_D" "_Д" "D")
+    local d lbl
+    for d in "${desks[@]}"; do
+        [ -d "$d" ] || continue
+        for lbl in "${labels[@]}"; do
+            if [ -d "$d/$lbl" ]; then printf '%s\n' "$d/$lbl"; return 0; fi
+        done
+    done
+    local roots=("/mnt" "/media/$user" "/run/media/$user" "$HOME")
+    local r vol name low
+    for r in "${roots[@]}"; do
+        [ -d "$r" ] || continue
+        for vol in "$r"/*; do
+            [ -d "$vol" ] || continue
+            name="$(basename "$vol")"
+            low="$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')"
+            case "$low" in
+                "диск d"|"диск д"|"диск_d"|"диск_д"|"disk d"|"disk_d"|"_d"|"_д"|"d")
+                    printf '%s\n' "$vol"; return 0 ;;
+            esac
+        done
+    done
+    return 1
+}
+
+D_ROOT="$(find_d || true)"
+STORE="${D_ROOT:+$D_ROOT/$STORE_NAME}"
+
+find_repo() {
+    if [ -n "${WI_REPO:-}" ] && [ -f "$WI_REPO/wine.py" ]; then
+        printf '%s\n' "$WI_REPO"; return 0
+    fi
+    local self; self="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    if [ -f "$self/wine.py" ]; then printf '%s\n' "$self"; return 0; fi
+    local c
+    for c in "$HOME/wine-installer" "$D_ROOT/wine-installer" "$STORE/repo"; do
+        if [ -n "$c" ] && [ -f "$c/wine.py" ]; then printf '%s\n' "$c"; return 0; fi
+    done
+    return 1
+}
+
+load_token() {
+    if [ -n "${WI_TOKEN:-}" ]; then return 0; fi
+    if [ -n "$D_ROOT" ] && [ -f "$D_ROOT/.wi_token" ]; then
+        chmod 600 "$D_ROOT/.wi_token" 2>/dev/null || true
+        WI_TOKEN="$(tr -d '[:space:]' < "$D_ROOT/.wi_token")"
+        export WI_TOKEN
+    fi
+}
+
+cmd_disk() {
+    if [ -z "$D_ROOT" ]; then warn "Диск D не найден"; return 1; fi
+    log "Диск D: $D_ROOT"
+    log "Хранилище: $STORE"
+    if [ -d "$STORE" ]; then ls -la "$STORE" 2>/dev/null || true
+    else log "Хранилище ещё не создано (wi-boot.sh save)"; fi
+}
+
+cmd_save() {
+    if [ -z "$D_ROOT" ]; then warn "Диск D не найден — сохранять некуда"; return 1; fi
+    local repo; repo="$(find_repo || true)"
+    mkdir -p "$STORE" || { warn "нет доступа на запись к $STORE"; return 1; }
+    if [ -n "$repo" ]; then
+        rm -rf "$STORE/repo"
+        cp -a "$repo" "$STORE/repo" && log "репо сохранено: $repo -> $STORE/repo"
+    else
+        warn "репо лаунчера не найдено (WI_REPO?) — пропускаю"
+    fi
+    if [ -d "$WINE_DIR" ]; then
+        rm -rf "$STORE/portable"
+        cp -a "$WINE_DIR" "$STORE/portable"
+        rm -rf "$STORE/portable/prefixes" "$STORE/portable/prefix"
+        log "portable сохранён: $WINE_DIR -> $STORE/portable"
+    fi
+    if [ -d "$WINE_DIR/prefix" ]; then
+        tar -C "$WINE_DIR" -czf "$STORE/prefix.tar.gz" prefix && log "префикс сохранён"
+    fi
+    {
+        if [ -f "$WINE_DIR/history.json" ] && command -v "$WI_PYTHON" >/dev/null 2>&1; then
+            "$WI_PYTHON" - "$WINE_DIR/history.json" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    for g in json.load(open(sys.argv[1], encoding="utf-8")).get("games", []):
+        if isinstance(g, dict) and g.get("path"):
+            print(g["path"])
+except Exception:
+    pass
+PY
+        fi
+        if [ -d "$HOME/games" ]; then
+            for g in "$HOME/games"/*; do [ -e "$g" ] && printf '%s\n' "$g"; done
+        fi
+    } | sort -u > "$STORE/games.txt"
+    cp -f "${BASH_SOURCE[0]}" "$D_ROOT/wi-boot.sh" 2>/dev/null || true
+    chmod +x "$D_ROOT/wi-boot.sh" 2>/dev/null || true
+    log "save готов"
+}
+
+cmd_restore() {
+    if [ -z "$D_ROOT" ] || [ ! -d "$STORE" ]; then
+        warn "Хранилище на D не найдено (сначала save)"; return 1
+    fi
+    load_token
+    if [ -d "$STORE/repo" ]; then
+        ln -sfn "$STORE/repo" "$HOME/wine-installer"
+        log "лаунчер: $HOME/wine-installer -> $STORE/repo"
+    fi
+    if [ -d "$STORE/portable" ]; then
+        mkdir -p "$WINE_DIR"
+        cp -a "$STORE/portable/." "$WINE_DIR/"
+        log "portable возвращён в $WINE_DIR"
+    fi
+    if [ -f "$STORE/prefix.tar.gz" ]; then
+        mkdir -p "$WINE_DIR"
+        tar -C "$WINE_DIR" -xzf "$STORE/prefix.tar.gz" && log "префикс распакован в home"
+    fi
+    if [ -f "$STORE/games.txt" ]; then
+        mkdir -p "$HOME/games"
+        while IFS= read -r g; do
+            [ -n "$g" ] || continue
+            if [ -f "$g" ]; then
+                target="$(dirname "$g")"
+                name="$(basename "$target")"
+            elif [ -d "$g" ]; then
+                target="$g"
+                name="$(basename "$g")"
+            else
+                continue
+            fi
+            [ -e "$target" ] && ln -sfn "$target" "$HOME/games/$name"
+        done < "$STORE/games.txt"
+        log "игры слинкованы в $HOME/games"
+    fi
+    if [ -n "${WI_TOKEN:-}" ] && [ -f "$WINE_DIR/settings.json" ] && command -v "$WI_PYTHON" >/dev/null 2>&1; then
+        "$WI_PYTHON" - "$WINE_DIR/settings.json" "$WI_TOKEN" <<'PY' 2>/dev/null || true
+import json, os, sys
+p, tok = sys.argv[1], sys.argv[2]
+try:
+    s = json.load(open(p, encoding="utf-8"))
+    if not s.get("gh_token"):
+        s["gh_token"] = tok
+        json.dump(s, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+        os.chmod(p, 0o600)
+except Exception:
+    pass
+PY
+    fi
+    log "restore готов — запускай: $WI_PYTHON $HOME/wine-installer/wine.py"
+}
+
+cmd_play() {
+    local arg="${1:-}"
+    if [ -z "$arg" ]; then warn "Использование: wi-boot.sh play <имя.exe|номер>"; return 1; fi
+    cmd_restore || true
+    local repo; repo="$(find_repo || true)"
+    if [ -z "$repo" ]; then warn "лаунчер не найден"; return 1; fi
+    load_token
+    log "запуск игры «$arg» через лаунчер"
+    printf '%s\nexit\n' "$arg" | "$WI_PYTHON" "$repo/wine.py"
+}
+
+case "${1:-}" in
+    disk)    cmd_disk ;;
+    save)    cmd_save ;;
+    restore) cmd_restore ;;
+    play)    shift; cmd_play "${1:-}" ;;
+    *)
+        cat <<'USAGE'
+wi-boot.sh — персистентность Wine-лаунчера (без root)
+  disk            показать Диск D и хранилище
+  save            сохранить portable+префикс+репо+игры на D
+  restore         вернуть всё в home (идемпотентно)
+  play <имя|N>    restore + запуск игры через лаунчер
+USAGE
+        ;;
+esac

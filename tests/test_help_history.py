@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 os.environ["WI_FAKE_HOME"] = "1"
 os.environ["HOME"] = tempfile.mkdtemp(prefix="wi_hh_")
 
-from modules import help as hm, ui, settings  # noqa: E402
+from modules import ui, settings  # noqa: E402
 
 fails = []
 

@@ -24,7 +24,8 @@ def check(n, c):
 
 
 tmp = Path(tempfile.mkdtemp(prefix="hud_"))
-lib = tmp / "libMangoHud.so"; lib.write_bytes(b"\x7fELF")
+lib = tmp / "libMangoHud.so"
+lib.write_bytes(b"\x7fELF")
 
 print("== 1. overlay_env: бинарь -> пусто (обёртка сама) ==")
 check("бинарь mangohud -> {}", mh.overlay_env("/usr/bin/mangohud") == {})
@@ -37,7 +38,8 @@ check("LD_LIBRARY_PATH на каталог", e.get("LD_LIBRARY_PATH") == str(tmp
 check("без json -> VK-слой не навязан", "VK_INSTANCE_LAYERS" not in e)
 
 print("== 3. dlsym-вариант предпочтительнее ==")
-dlsym = tmp / "libMangoHud_dlsym.so"; dlsym.write_bytes(b"\x7fELF")
+dlsym = tmp / "libMangoHud_dlsym.so"
+dlsym.write_bytes(b"\x7fELF")
 e2 = mh.overlay_env(str(lib))
 check("LD_PRELOAD на dlsym", e2.get("LD_PRELOAD") == str(dlsym))
 
