@@ -18,7 +18,7 @@ from modules.settings import (
     load_settings, save_settings, apply_settings,
 )
 from modules.launcher import (
-    launch, find_exe, stop_all_games, _find_native_launcher,
+    launch, find_exe, stop_all_games, _find_native_launcher, _safe_int,
     cmd_game_status, cmd_stopgame, cmd_waitgame, cmd_games_list,
 )
 from modules.java import find_java, cmd_install_java
@@ -413,10 +413,10 @@ def process_input(name, last_exe):
             return last_exe, True
         launch(path)
         return str(path), True
-    if low.isdigit():
+    num = _safe_int(low) if low.isdigit() else None
+    if num is not None:
         data = load_history()
         games = data.get("games", [])
-        num = int(low)
         if 1 <= num <= len(games):
             path = Path(games[num - 1]["path"])
             if not path.exists():

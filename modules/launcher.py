@@ -148,6 +148,14 @@ def cmd_waitgame(arg=""):
     return True
 
 
+def _safe_int(s):
+    """int() без падения: isdigit() истинно для «²»/«٣», а int("²") — ValueError."""
+    try:
+        return int(s)
+    except (TypeError, ValueError):
+        return None
+
+
 def cmd_games_list(arg=""):
     """Команда games — найденные игры (games <номер> — запуск) + история.
 
@@ -157,8 +165,8 @@ def cmd_games_list(arg=""):
     arg = (arg or "").strip().lower()
     refresh = arg in ("скан", "scan", "обновить", "rescan")
     found = scan_games(refresh=refresh)
-    if arg.isdigit():
-        n = int(arg)
+    n = _safe_int(arg) if arg.isdigit() else None
+    if n is not None:
         if 1 <= n <= len(found):
             launch(found[n - 1])
         else:
@@ -897,7 +905,7 @@ def launch(path, engine=None, _winedbg=None):
                     if _appid == "480" and sys.stdin.isatty():
                         try:
                             _ans = input("Steam AppID игры (Enter — 480): ").strip()
-                            if _ans.isdigit():
+                            if _ans.isdigit() and _ans.isascii():
                                 _appid = _ans
                         except (EOFError, KeyboardInterrupt):
                             pass
