@@ -97,3 +97,4 @@ jobs:
           python tests/test_wiboot_prefixes.py
           python tests/test_wiboot_links.py
           python tests/test_scan_order.py
+          python tests/test_launch_compositor_leak.py

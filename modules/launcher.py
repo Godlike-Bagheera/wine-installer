@@ -959,6 +959,7 @@ def launch(path, engine=None, _winedbg=None):
         logf = open(log_path, "w", encoding="utf-8", errors="replace")
     except OSError as e:
         err(f"Не могу создать лог: {e}")
+        post_launch()  # pre_launch уже поднял счётчик — возвращаем композитор
         return
     try:
         proc = subprocess.Popen(
@@ -973,6 +974,7 @@ def launch(path, engine=None, _winedbg=None):
             logf.close()
         except Exception as e:
             debug.dbg_exc(e, "launcher")
+        post_launch()  # pre_launch уже поднял счётчик — возвращаем композитор
         update_history(path, status="crash", duration=time.time() - start_time)
         return
     # Ранняя проверка: процесс мог умереть за доли секунды (gamescope,
