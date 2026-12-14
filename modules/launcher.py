@@ -631,44 +631,46 @@ def launch(path, engine=None):
     maxfps_off = bool(fixes.get("maxfps_off"))
     allow_mf = not maxfps_off
     prefix = get_wine_env(exe_path=path)["WINEPREFIX"]
-    launch_problems = []
-    if not dxvk_off:
-        _s32_ok = (Path(prefix) / "drive_c" / "windows" / "system32").exists()
-        if dxvk_legacy:
-            # Per-game legacy: этой игре — DXVK 1.10.3 в её префикс;
-            # глобальная ветка и другие игры не меняются.
-            from modules.wine import download_dxvk
-            if not download_dxvk(silent=True, legacy=True):
-                launch_problems.append("DXVK legacy 1.10.3 не скачался — игра пойдёт через wined3d (медленнее)")
-            elif _s32_ok and not install_dxvk_to_wine(exe_path=path, legacy=True):
-                launch_problems.append("DXVK legacy не установился в префикс — игра пойдёт через wined3d (медленнее)")
-        else:
-            if not DXVK_DIR.exists():
-                # Первый запуск игры: DXVK раньше сам не скачивался вообще.
+    from modules import download as _dl
+    with _dl.hot_path():
+        launch_problems = []
+        if not dxvk_off:
+            _s32_ok = (Path(prefix) / "drive_c" / "windows" / "system32").exists()
+            if dxvk_legacy:
+                # Per-game legacy: этой игре — DXVK 1.10.3 в её префикс;
+                # глобальная ветка и другие игры не меняются.
                 from modules.wine import download_dxvk
-                if not download_dxvk():
-                    launch_problems.append("DXVK не скачался — игра пойдёт через wined3d (медленнее)")
-            if DXVK_DIR.exists() and _s32_ok:
-                if not install_dxvk_to_wine(exe_path=path):
-                    launch_problems.append("DXVK не установился в префикс — игра пойдёт через wined3d (медленнее)")
-    # D3D12: авто-определение по импортам .exe -> VKD3D-Proton.
-    # Fallback (парсинг не удался) — ставим и DXVK, и VKD3D (безопасно).
-    try:
-        from modules import d3d_detect
-        from modules.config import VKD3D_DIR
-        from modules.wine import install_vkd3d_to_wine, download_vkd3d
-        pe = d3d_detect.detect(path)
-        want_vkd3d = d3d_detect.needs_vkd3d(pe["imports"]) or not pe["ok"]
-        s32 = Path(prefix) / "drive_c" / "windows" / "system32"
-        if want_vkd3d and s32.exists():
-            if not VKD3D_DIR.exists():
-                if not download_vkd3d():
-                    launch_problems.append("VKD3D не скачался — D3D12-игра может не запуститься")
-            if VKD3D_DIR.exists():
-                if not install_vkd3d_to_wine(exe_path=path):
-                    launch_problems.append("VKD3D не установился в префикс — D3D12 может не заработать")
-    except Exception as e:
-        debug.dbg_exc(e, "launch/vkd3d-detect")
+                if not download_dxvk(silent=True, legacy=True):
+                    launch_problems.append("DXVK legacy 1.10.3 не скачался — игра пойдёт через wined3d (медленнее)")
+                elif _s32_ok and not install_dxvk_to_wine(exe_path=path, legacy=True):
+                    launch_problems.append("DXVK legacy не установился в префикс — игра пойдёт через wined3d (медленнее)")
+            else:
+                if not DXVK_DIR.exists():
+                    # Первый запуск игры: DXVK раньше сам не скачивался вообще.
+                    from modules.wine import download_dxvk
+                    if not download_dxvk():
+                        launch_problems.append("DXVK не скачался — игра пойдёт через wined3d (медленнее)")
+                if DXVK_DIR.exists() and _s32_ok:
+                    if not install_dxvk_to_wine(exe_path=path):
+                        launch_problems.append("DXVK не установился в префикс — игра пойдёт через wined3d (медленнее)")
+        # D3D12: авто-определение по импортам .exe -> VKD3D-Proton.
+        # Fallback (парсинг не удался) — ставим и DXVK, и VKD3D (безопасно).
+        try:
+            from modules import d3d_detect
+            from modules.config import VKD3D_DIR
+            from modules.wine import install_vkd3d_to_wine, download_vkd3d
+            pe = d3d_detect.detect(path)
+            want_vkd3d = d3d_detect.needs_vkd3d(pe["imports"]) or not pe["ok"]
+            s32 = Path(prefix) / "drive_c" / "windows" / "system32"
+            if want_vkd3d and s32.exists():
+                if not VKD3D_DIR.exists():
+                    if not download_vkd3d():
+                        launch_problems.append("VKD3D не скачался — D3D12-игра может не запуститься")
+                if VKD3D_DIR.exists():
+                    if not install_vkd3d_to_wine(exe_path=path):
+                        launch_problems.append("VKD3D не установился в префикс — D3D12 может не заработать")
+        except Exception as e:
+            debug.dbg_exc(e, "launch/vkd3d-detect")
     if launch_problems:
         warn("Что не получилось подготовить:")
         for _pb in launch_problems:

@@ -1,4 +1,5 @@
 """Скачивание с мультизеркал, докачкой, slow-mode, aria2c, HEAD-проверкой."""
+import contextlib
 import hashlib
 import json
 import os
@@ -286,7 +287,26 @@ def _aria2_ca_args():
     return None
 
 
+# Горячий путь запуска игры: без внешних проб и aria2-subprocess перед
+# Popen игры (детерминизм запуска). Пробы/aria2 работают в bootstrap и
+# прямых командах закачки; здесь — только кэш и Python-загрузчик.
+_HOT_PATH = False
+
+
+@contextlib.contextmanager
+def hot_path():
+    global _HOT_PATH
+    prev = _HOT_PATH
+    _HOT_PATH = True
+    try:
+        yield
+    finally:
+        _HOT_PATH = prev
+
+
 def download_with_aria2(url, dest, silent=False):
+    if _HOT_PATH:
+        return None
     aria2c = get_aria2c_path()
     if not aria2c:
         return None
@@ -512,7 +532,7 @@ def _sha256_match(dest, expected):
         return False
 
 
-def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None, use_aria2=True):
+def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None):
     WINE_DIR.mkdir(parents=True, exist_ok=True)
     # Проверка свободного места заранее: понятная ошибка, а не срыв посреди
     # закачки/распаковки. best-effort: disk_usage недоступен — не блокируем.
@@ -593,7 +613,7 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
                 hint("Диагностика: netcheck. Проверь сеть или VPN и повтори.")
             return True
         return False
-    if use_aria2 and get_aria2c_path() and min_size_mb >= 5 and (not dest.exists() or dest.stat().st_size == 0):
+    if get_aria2c_path() and min_size_mb >= 5 and (not dest.exists() or dest.stat().st_size == 0):
         name, url = mirrors_sorted[0]
         ok_head, size = head_check(url)
         if not ok_head:

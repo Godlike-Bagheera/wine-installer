@@ -81,9 +81,7 @@ def download_dxvk(silent=False, legacy=None):
         from modules.download import github_asset_sha256
         from modules.config import sha256_for
         sha = sha256_for(mirrors[0][1]) or github_asset_sha256(mirrors[0][1])
-        # use_aria2=False: горячий путь запуска игры без subprocess (детерминизм
-        # и независимость от наличия aria2c); докачка по Range + SHA-256 в urllib.
-        if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent, sha256=sha, use_aria2=False):
+        if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent, sha256=sha):
             success = True
             break
         # Недокачанный архив одной версии нельзя «докачивать» по Range из
@@ -349,7 +347,7 @@ def download_vkd3d(silent=False):
     from modules.config import sha256_for
     sha = sha256_for(mirrors[0][1]) or github_asset_sha256(mirrors[0][1])
     if not download_file(mirrors, archive, f"VKD3D-Proton {VKD3D_VERSION}",
-                         min_size_mb=2, silent=silent, sha256=sha, use_aria2=False):
+                         min_size_mb=2, silent=silent, sha256=sha):
         return False
     try:
         net.extract_archive_auto(archive, WINE_DIR)
