@@ -89,3 +89,4 @@ jobs:
           python tests/test_wiboot.py
           python tests/test_hud_overlay.py
           python tests/test_maxfps_audit.py
+          python tests/test_scan_depth.py

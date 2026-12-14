@@ -344,7 +344,7 @@ def _pick_game_exe(folder):
     seen = 0
     try:
         for root, dirs, files in os.walk(folder):
-            if len(Path(root).parts) - base_depth >= 3:
+            if len(Path(root).parts) - base_depth > 3:
                 dirs[:] = []
                 continue
             dirs[:] = [d for d in dirs
@@ -489,7 +489,8 @@ def scan_games(refresh=False):
         base_depth = len(root.parts)
         try:
             for cur, dirs, files in os.walk(root):
-                if len(Path(cur).parts) - base_depth >= 10:
+                depth = len(Path(cur).parts) - base_depth
+                if depth > 10:
                     dirs[:] = []
                     continue
                 dirs[:] = [d for d in dirs
@@ -506,7 +507,8 @@ def scan_games(refresh=False):
                     if key not in seen_exe:
                         seen_exe.add(key)
                         found.append(p)
-                dirs[:] = []  # игра найдена — вглубь её папки не идём
+                if depth > 0:
+                    dirs[:] = []  # игра найдена — вглубь её папки не идём
         except (PermissionError, OSError) as e:
             debug.dbg_exc(e, "launcher/scan-games")
             continue
