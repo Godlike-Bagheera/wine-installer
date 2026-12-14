@@ -520,6 +520,9 @@ def scan_games(refresh=False):
         except (PermissionError, OSError) as e:
             debug.dbg_exc(e, "launcher/scan-games")
             continue
+    # Стабильный порядок: readdir ФС произволен, иначе «games 1» запускал бы
+    # разные игры на разных машинах/после сброса ПК. Сортируем детерминированно.
+    found.sort(key=lambda p: (p.parent.name.lower(), p.name.lower(), str(p)))
     _scan_cache = list(found)
     return list(found)
 
