@@ -223,7 +223,7 @@ def pre_launch():
             if kind == "kde" or (not kind and _kwin_running()):
                 compositor_prepare()
                 _comp_state["kind"] = "kde"
-                info("KWin: композитор не гасится глобально — блокировка окном игры")
+                debug.dbg("KWin: композитор не гасится глобально — блокировка окном игры")
             elif kind:
                 _run(_comp_cmd(kind, False))
                 _comp_state["kind"] = kind

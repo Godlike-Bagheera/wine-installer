@@ -116,7 +116,7 @@ def supports_flag(exe, flag="--immediate-flips"):
     res = False
     try:
         r = subprocess.run([str(exe), "--help"], capture_output=True,
-                           text=True, timeout=15)
+                           text=True, timeout=5)
         res = flag in ((r.stdout or "") + (r.stderr or ""))
     except Exception as e:
         debug.dbg_exc(e, "gamescope/supports_flag")

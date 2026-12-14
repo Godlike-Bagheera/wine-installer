@@ -448,6 +448,28 @@ def _drain_and_close(proc, logf):
         pass
 
 
+def _gs_failure_hint(log_path):
+    """Первая содержательная строка stderr gamescope + подсказка о частых причинах."""
+    line = None
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as f:
+            for l in f:
+                s = l.strip()
+                if not s:
+                    continue
+                low = s.lower()
+                if any(k in low for k in ("gamescope", "fuse", "backend", "failed to",
+                                          "cannot", "no such file", "error while loading",
+                                          "wl_display", "drm", "lib")):
+                    line = s
+                    break
+    except Exception as e:
+        debug.dbg_exc(e, "launcher/gs-hint")
+    if line:
+        err(f"gamescope: {line[:200]}")
+    hint("Частые причины: AppImage без FUSE, бэкенд сессии (X11/Wayland), отсутствующие библиотеки.")
+
+
 def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
     """Вызывается из фонового потока когда игра завершилась."""
     gamestate.unregister(name)
@@ -630,6 +652,7 @@ def launch(path, engine=None):
     sync_off = bool(fixes.get("sync_off"))
     maxfps_off = bool(fixes.get("maxfps_off"))
     allow_mf = not maxfps_off
+    allow_gs = not bool(fixes.get("gamescope_off"))
     prefix = get_wine_env(exe_path=path)["WINEPREFIX"]
     from modules import download as _dl
     with _dl.hot_path():
@@ -688,6 +711,8 @@ def launch(path, engine=None):
         from modules.smooth import maxfps_active
         if maxfps_active():
             info("maxfps отключён для этой игры (прошлое раннее падение)")
+    if not allow_gs:
+        info("gamescope отключён для этой игры (прошлое раннее падение)")
     wine_env = smooth_env(use_dxvk=not dxvk_off, exe_path=path, allow_maxfps=allow_mf)
     if sync_off:
         wine_env["WINEESYNC"] = "0"
@@ -699,7 +724,7 @@ def launch(path, engine=None):
             warn("MangoHud включён, но не найден — оверлей не появится")
             hint("Без root: hud dxvk on — счётчик FPS средствами DXVK")
     pre_launch()
-    cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None), allow_maxfps=allow_mf)
+    cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None), allow_maxfps=allow_mf, allow_gamescope=allow_gs)
     debug.dbg(f"Launch: {cmd}")
     start_time = time.time()
     try:
@@ -729,6 +754,11 @@ def launch(path, engine=None):
     if early_rc is not None and used_gs:
         _drain_and_close(proc, logf)
         warn(f"gamescope умер сразу (код {early_rc}) — один повтор БЕЗ gamescope.")
+        try:
+            autofix.mark_gamescope_off(path, f"раннее падение gamescope (код {early_rc})")
+        except Exception as e:
+            debug.dbg_exc(e, "launch/mark-gamescope-off")
+        _gs_failure_hint(log_path)
         cmd = _build_cmd(path, use_gm, wine_bin=(WINE_ALT_BIN if wine_alt else None),
                          allow_gamescope=False, allow_maxfps=allow_mf)
         start_time = time.time()

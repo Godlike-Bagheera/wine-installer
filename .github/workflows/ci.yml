@@ -60,6 +60,7 @@ jobs:
           python tests/test_smooth_laa.py
           python tests/test_mangohud.py
           python tests/test_gamescope.py
+          python tests/test_gamescope_cache.py
           python tests/test_sha256.py
           python tests/test_autofix_dll.py
           python tests/test_autofix_v2.py

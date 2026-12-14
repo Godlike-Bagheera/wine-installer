@@ -239,6 +239,17 @@ def mark_maxfps_off(exe_path, reason):
     _save_all(data)
 
 
+def mark_gamescope_off(exe_path, reason):
+    """Помечает игру: gamescope для неё больше не используется (раннее падение)."""
+    key = str(exe_path)
+    data = _load_all()
+    cur = data.get(key, {})
+    cur["gamescope_off"] = True
+    cur["gamescope_off_reason"] = reason
+    data[key] = cur
+    _save_all(data)
+
+
 def try_maxfps_rollback(exe_path, log_path, rc):
     """Игра с активным maxfps упала рано -> отключаем агрессивное ДЛЯ НЕЁ,
     сообщаем и один раз перезапускаем без него."""
