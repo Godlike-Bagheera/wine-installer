@@ -880,6 +880,33 @@ def launch(path, engine=None, _winedbg=None):
                         launch_problems.append("VKD3D не установился в префикс — D3D12 может не заработать")
         except Exception as e:
             debug.dbg_exc(e, "launch/vkd3d-detect")
+        # Авто-steamfix: exe импортирует steam_api*.dll, эмулятора рядом нет.
+        try:
+            from modules import d3d_detect as _dd
+            from modules import goldberg
+            _pe = _dd.detect(path)
+            _steam = {i.lower() for i in _pe.get("imports", [])
+                      if i.lower() in ("steam_api.dll", "steam_api64.dll")}
+            if _steam and not goldberg.has_emulator(path.parent):
+                info("Игра просит Steam (steam_api.dll) — ставлю эмулятор Goldberg…")
+                _appid = fixes.get("steam_appid")
+                if not _appid:
+                    _appid = goldberg.detect_appid(path.parent, path)
+                    if _appid == "480" and sys.stdin.isatty():
+                        try:
+                            _ans = input("Steam AppID игры (Enter — 480): ").strip()
+                            if _ans.isdigit():
+                                _appid = _ans
+                        except (EOFError, KeyboardInterrupt):
+                            pass
+                        autofix.set_fix(path, "steam_appid", _appid)
+                _n = goldberg.install_for_exe(path, appid=_appid)
+                if _n:
+                    ok(f"Goldberg установлен ({_n} DLL) — запуск без Steam")
+                else:
+                    launch_problems.append("Goldberg не скачался — Steam-игра может не запуститься")
+        except Exception as e:
+            debug.dbg_exc(e, "launch/steamfix")
     if launch_problems:
         warn("Что не получилось подготовить:")
         for _pb in launch_problems:

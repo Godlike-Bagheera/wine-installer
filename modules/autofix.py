@@ -228,6 +228,16 @@ def apply_plan(exe_path, plan):
 _maxfps_rolled = set()
 
 
+def set_fix(exe_path, key, value):
+    """Запоминает per-game значение (например steam_appid) в gamefixes.json."""
+    k = str(exe_path)
+    data = _load_all()
+    cur = data.get(k, {})
+    cur[key] = value
+    data[k] = cur
+    _save_all(data)
+
+
 def mark_maxfps_off(exe_path, reason):
     """Помечает игру: агрессивный maxfps ей больше не применяется."""
     key = str(exe_path)

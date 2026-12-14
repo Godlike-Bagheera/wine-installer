@@ -477,3 +477,19 @@ def install_for_exe(exe_path, appid=None):
     except OSError as e:
         debug.dbg_exc(e, "goldberg/appid")
     return copied
+
+
+def has_emulator(game_dir):
+    """Эмулятор уже стоит рядом с игрой: steam_appid.txt / steam_settings /
+    бэкапы *.steam_orig. Если True — ничего повторно не качаем."""
+    game = Path(game_dir)
+    try:
+        if (game / "steam_appid.txt").exists():
+            return True
+        if (game / "steam_settings").is_dir():
+            return True
+        for _p in game.glob("*.steam_orig"):
+            return True
+    except OSError:
+        pass
+    return False
