@@ -59,7 +59,9 @@ def download_dxvk(silent=False, legacy=None):
     # Vulkan < 1.3 (старый Mesa): DXVK 2.x упадёт на vkCreateInstance —
     # сначала пробуем совместимую ветку 1.10.3 (Vulkan 1.1).
     from modules import prefix
-    api = prefix.vulkan_api_version()
+    # Vulkan берём из кэша (preflight/bootstrap прогревает заранее): не
+    # запускаем vulkaninfo прямо перед стартом игры — детерминизм запуска.
+    api = prefix.cached_vulkan_api()
     if api is not None and api < (1, 1):
         if not silent:
             warn(f"Vulkan {api[0]}.{api[1]} слишком стар для DXVK (нужен ≥ 1.1) — "
@@ -68,11 +70,10 @@ def download_dxvk(silent=False, legacy=None):
     if legacy is True:
         if not silent:
             info(f"DXVK {DXVK_LEGACY_VERSION} (legacy) — ветка для этой игры, глобальную не меняю")
-    elif prefix.dxvk_legacy_needed():
+    elif prefix.dxvk_legacy_needed(api=api):
         versions.insert(0, DXVK_LEGACY_VERSION)
-        if not silent:
-            v = prefix.vulkan_api_version()
-            info(f"Vulkan {v[0]}.{v[1]} — пробую DXVK {DXVK_LEGACY_VERSION} (совместим со старым Mesa)")
+        if not silent and api is not None:
+            info(f"Vulkan {api[0]}.{api[1]} — пробую DXVK {DXVK_LEGACY_VERSION} (совместим со старым Mesa)")
     for version in versions:
         if not silent:
             info(f"{CYAN}Пробую {version}{RESET}")
@@ -80,7 +81,9 @@ def download_dxvk(silent=False, legacy=None):
         from modules.download import github_asset_sha256
         from modules.config import sha256_for
         sha = sha256_for(mirrors[0][1]) or github_asset_sha256(mirrors[0][1])
-        if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent, sha256=sha):
+        # use_aria2=False: горячий путь запуска игры без subprocess (детерминизм
+        # и независимость от наличия aria2c); докачка по Range + SHA-256 в urllib.
+        if download_file(mirrors, dxvk_archive, f"DXVK {version}", min_size_mb=5, silent=silent, sha256=sha, use_aria2=False):
             success = True
             break
         # Недокачанный архив одной версии нельзя «докачивать» по Range из
@@ -346,7 +349,7 @@ def download_vkd3d(silent=False):
     from modules.config import sha256_for
     sha = sha256_for(mirrors[0][1]) or github_asset_sha256(mirrors[0][1])
     if not download_file(mirrors, archive, f"VKD3D-Proton {VKD3D_VERSION}",
-                         min_size_mb=2, silent=silent, sha256=sha):
+                         min_size_mb=2, silent=silent, sha256=sha, use_aria2=False):
         return False
     try:
         net.extract_archive_auto(archive, WINE_DIR)

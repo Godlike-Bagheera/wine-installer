@@ -13,6 +13,11 @@ from modules.config import (
     PREFIXES_DIR, HOME, DEFAULT_PREFIX, VKD3D_DIR, VKD3D_OVERRIDES,
 )
 
+# Кэш версии Vulkan API: заполняется один раз в vulkan_api_version()
+# (прогрев в bootstrap/preflight). Горячий путь запуска читает его без
+# новых subprocess-проб — детерминизм запуска игры.
+_VULKAN_API_CACHE = None
+
 
 def get_prefix_path(exe_path=None):
     # Флаг читаем из state (ставится settings.apply_settings из settings.json),
@@ -135,26 +140,33 @@ def vulkan_api_version():
     Сначала vulkaninfo --summary; если утилиты нет (школьный ПК без
     vulkan-tools) — оцениваем по версии драйвера NVIDIA, чтобы не ставить
     DXVK 2.x вслепую на Vulkan 1.2. Кэш общий с vulkan_ok()."""
+    global _VULKAN_API_CACHE
     vulkan_ok()  # прогревает кэш и _summary
     out = getattr(vulkan_ok, "_summary", None)
+    result = None
     if out:
         vers = re.findall(r"apiVersion\s*=\s*(\d+)\.(\d+)", out)
         if vers:
-            return max((int(a), int(b)) for a, b in vers)
-    drv = vulkan_api_from_driver(nvidia_driver_version())
-    if drv:
-        return drv
-    if getattr(vulkan_api_version, "_probe_done", False):
-        return getattr(vulkan_api_version, "_probe_api", None)
-    api = None
-    try:
-        from modules import vulkan_probe
-        api = vulkan_probe.probe_best_api(vulkan_probe.vulkan_probe())
-    except Exception as e:
-        debug.dbg_exc(e, "vulkan_api_version/probe")
-    vulkan_api_version._probe_done = True
-    vulkan_api_version._probe_api = api
-    return api
+            result = max((int(a), int(b)) for a, b in vers)
+    if result is None:
+        drv = vulkan_api_from_driver(nvidia_driver_version())
+        if drv:
+            result = drv
+    if result is None:
+        if getattr(vulkan_api_version, "_probe_done", False):
+            result = getattr(vulkan_api_version, "_probe_api", None)
+        else:
+            api = None
+            try:
+                from modules import vulkan_probe
+                api = vulkan_probe.probe_best_api(vulkan_probe.vulkan_probe())
+            except Exception as e:
+                debug.dbg_exc(e, "vulkan_api_version/probe")
+            vulkan_api_version._probe_done = True
+            vulkan_api_version._probe_api = api
+            result = api
+    _VULKAN_API_CACHE = result
+    return result
 
 
 def dxvk_legacy_override():
@@ -182,15 +194,28 @@ def dxvk_legacy_override():
     return None
 
 
-def dxvk_legacy_needed():
+def cached_vulkan_api():
+    """Vulkan API из уже прогретого кэша, БЕЗ нового subprocess-опроса.
+
+    Горячий путь запуска игры не должен дёргать vulkaninfo прямо перед
+    Popen игры: пробу делает preflight/bootstrap заранее (детерминизм
+    запуска и тестов gamescope-ретрая). None — ещё не опрашивали."""
+    return _VULKAN_API_CACHE
+
+
+_UNSET = object()
+
+
+def dxvk_legacy_needed(api=_UNSET):
     """Нужна ли legacy-ветка DXVK 1.10.3 (Vulkan 1.1/1.2).
 
     Ручной override (env/настройка) важнее автоопределения. Vulkan 1.0 —
-    НЕ legacy: на 1.0 не работает ни одна ветка DXVK (wined3d/OpenGL)."""
+    НЕ legacy: на 1.0 не работает ни одна ветка DXVK (wined3d/OpenGL).
+    api=... — использовать готовое значение (без нового опроса)."""
     ov = dxvk_legacy_override()
     if ov is not None:
         return ov
-    v = vulkan_api_version()
+    v = vulkan_api_version() if api is _UNSET else api
     return v is not None and (1, 1) <= v < (1, 3)
 
 

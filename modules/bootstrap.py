@@ -21,6 +21,13 @@ def run_bootstrap(force=False):
     from modules.wine import download_wine, download_dxvk, download_vkd3d
     ready, failed = [], []
     net_ok = _network_ok()
+    # Прогреваем кэш Vulkan один раз (выбор ветки DXVK 1.10.3 vs 2.x).
+    # Дальше launch()/download_dxvk берут API из кэша без новых проб.
+    try:
+        from modules import prefix
+        prefix.vulkan_api_version()
+    except Exception:
+        pass
     if not net_ok:
         warn("Сеть недоступна (DNS не резолвит зеркала) — закачки пропущены")
         hint("Проверь сеть/VPN: netcheck. Лаунчер и установленные игры работают.")

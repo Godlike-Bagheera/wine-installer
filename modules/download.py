@@ -512,7 +512,7 @@ def _sha256_match(dest, expected):
         return False
 
 
-def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None):
+def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None, use_aria2=True):
     WINE_DIR.mkdir(parents=True, exist_ok=True)
     # Проверка свободного места заранее: понятная ошибка, а не срыв посреди
     # закачки/распаковки. best-effort: disk_usage недоступен — не блокируем.
@@ -593,7 +593,7 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
                 hint("Диагностика: netcheck. Проверь сеть или VPN и повтори.")
             return True
         return False
-    if get_aria2c_path() and min_size_mb >= 5 and (not dest.exists() or dest.stat().st_size == 0):
+    if use_aria2 and get_aria2c_path() and min_size_mb >= 5 and (not dest.exists() or dest.stat().st_size == 0):
         name, url = mirrors_sorted[0]
         ok_head, size = head_check(url)
         if not ok_head:
