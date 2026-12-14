@@ -105,12 +105,27 @@ cmd_save() {
     fi
     if [ -d "$WINE_DIR" ]; then
         rm -rf "$STORE/portable"
-        cp -a "$WINE_DIR" "$STORE/portable"
-        rm -rf "$STORE/portable/prefixes" "$STORE/portable/prefix"
-        log "portable сохранён: $WINE_DIR -> $STORE/portable"
+        mkdir -p "$STORE/portable"
+        # Префиксы (prefix/prefixes) едут отдельно в prefix.tar.gz — не гоняем
+        # гигабайты drive_c на флешку зря.
+        if tar -C "$WINE_DIR" --exclude='./prefix' --exclude='./prefixes' -cf - . \
+                | tar -C "$STORE/portable" -xf -; then
+            log "portable сохранён: $WINE_DIR -> $STORE/portable"
+        else
+            warn "не удалось скопировать portable в $STORE/portable"
+        fi
     fi
-    if [ -d "$WINE_DIR/prefix" ]; then
-        tar -C "$WINE_DIR" -czf "$STORE/prefix.tar.gz" prefix && log "префикс сохранён"
+    local proots=()
+    [ -d "$WINE_DIR/prefix" ] && proots+=("prefix")
+    [ -d "$WINE_DIR/prefixes" ] && proots+=("prefixes")
+    if [ "${#proots[@]}" -gt 0 ]; then
+        # .wineboot_lock служебный: после restore чужой pid из него может быть
+        # «живым», и ensure_prefix ждал бы до 300 с. В архив не кладём.
+        if tar -C "$WINE_DIR" --exclude='.wineboot_lock' -czf "$STORE/prefix.tar.gz" "${proots[@]}"; then
+            log "префиксы сохранены: ${proots[*]}"
+        else
+            warn "не удалось упаковать префиксы в $STORE/prefix.tar.gz"
+        fi
     fi
     {
         if [ -f "$WINE_DIR/history.json" ] && command -v "$WI_PYTHON" >/dev/null 2>&1; then
@@ -125,12 +140,44 @@ except Exception:
 PY
         fi
         if [ -d "$HOME/games" ]; then
-            for g in "$HOME/games"/*; do [ -e "$g" ] && printf '%s\n' "$g"; done
+            # Пишем РЕАЛЬНЫЕ пути: путь самой ссылки (~/games/GameA) при restore
+            # давал ln -sfn на себя -> петля ELOOP, и игра исчезала.
+            for g in "$HOME/games"/*; do
+                [ -e "$g" ] || continue
+                realpath "$g" 2>/dev/null || printf '%s\n' "$g"
+            done
         fi
     } | sort -u > "$STORE/games.txt"
     cp -f "${BASH_SOURCE[0]}" "$D_ROOT/wi-boot.sh" 2>/dev/null || true
     chmod +x "$D_ROOT/wi-boot.sh" 2>/dev/null || true
     log "save готов"
+}
+
+# Линкует каталог игры в ~/games безопасно:
+#  - не линкует путь на самого себя (старый games.txt с путями ссылок -> ELOOP);
+#  - реальный каталог/файл в приёмнике не трогает (данные важнее);
+#  - коллизия имён (две игры Same из разных корней) -> имя Same-2, Same-3, ...;
+#  - идемпотентен: повторный restore не меняет уже правильные ссылки.
+link_game() {
+    local target="$1" name dest rt rd i
+    name="$(basename "$target")"
+    dest="$HOME/games/$name"
+    [ "$target" != "$dest" ] || return 0
+    rt="$(realpath "$target" 2>/dev/null || printf '%s' "$target")"
+    i=1
+    while :; do
+        [ "$i" -eq 1 ] || dest="$HOME/games/$name-$i"
+        if [ ! -e "$dest" ] && [ ! -L "$dest" ]; then break; fi
+        rd="$(realpath "$dest" 2>/dev/null || printf '%s' "$dest")"
+        [ "$rt" = "$rd" ] && return 0
+        if [ -L "$dest" ] && [ ! -e "$dest" ]; then break; fi
+        if [ ! -L "$dest" ]; then
+            warn "пропускаю $dest: реальный каталог/файл (данные важнее)"
+            i=$((i+1)); continue
+        fi
+        i=$((i+1))
+    done
+    ln -sfn "$target" "$dest"
 }
 
 cmd_restore() {
@@ -139,8 +186,15 @@ cmd_restore() {
     fi
     load_token
     if [ -d "$STORE/repo" ]; then
-        ln -sfn "$STORE/repo" "$HOME/wine-installer"
-        log "лаунчер: $HOME/wine-installer -> $STORE/repo"
+        local inst="$HOME/wine-installer"
+        if [ -e "$inst" ] && [ ! -L "$inst" ]; then
+            # Реальный каталог (обычный клон) — данные важнее: ln -sfn создал бы
+            # внутри repo-симлинк, а find_repo продолжал бы брать старый клон.
+            warn "$inst — реальный каталог, не трогаю (данные важнее); ссылка не поставлена"
+        else
+            ln -sfn "$STORE/repo" "$inst"
+            log "лаунчер: $inst -> $STORE/repo"
+        fi
     fi
     if [ -d "$STORE/portable" ]; then
         mkdir -p "$WINE_DIR"
@@ -149,7 +203,15 @@ cmd_restore() {
     fi
     if [ -f "$STORE/prefix.tar.gz" ]; then
         mkdir -p "$WINE_DIR"
-        tar -C "$WINE_DIR" -xzf "$STORE/prefix.tar.gz" && log "префикс распакован в home"
+        if tar -C "$WINE_DIR" -xzf "$STORE/prefix.tar.gz"; then
+            # Старые архивы могли содержать .wineboot_lock: после restore это
+            # всегда протухший lock (другая загрузка/машина). Снимаем.
+            find "$WINE_DIR/prefix" "$WINE_DIR/prefixes" -maxdepth 2 \
+                -name '.wineboot_lock' -type f -delete 2>/dev/null || true
+            log "префиксы распакованы в home"
+        else
+            warn "не удалось распаковать $STORE/prefix.tar.gz"
+        fi
     fi
     if [ -f "$STORE/games.txt" ]; then
         mkdir -p "$HOME/games"
@@ -157,14 +219,12 @@ cmd_restore() {
             [ -n "$g" ] || continue
             if [ -f "$g" ]; then
                 target="$(dirname "$g")"
-                name="$(basename "$target")"
             elif [ -d "$g" ]; then
                 target="$g"
-                name="$(basename "$g")"
             else
                 continue
             fi
-            [ -e "$target" ] && ln -sfn "$target" "$HOME/games/$name"
+            [ -e "$target" ] && link_game "$target"
         done < "$STORE/games.txt"
         log "игры слинкованы в $HOME/games"
     fi

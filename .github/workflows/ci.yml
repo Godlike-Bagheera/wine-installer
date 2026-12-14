@@ -94,3 +94,5 @@ jobs:
           python tests/test_wiboot_save_self.py
           python tests/test_unicode_digit.py
           python tests/test_wiboot_save_symlink.py
+          python tests/test_wiboot_prefixes.py
+          python tests/test_wiboot_links.py
