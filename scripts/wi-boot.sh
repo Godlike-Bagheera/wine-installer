@@ -4,7 +4,7 @@
 # восстанавливает лаунчер/префикс/игры в home. Лаунчер НЕ обязан быть на D —
 # restore лишь линкует его (где угодно), игры запускаются с любого пути.
 #   disk | save | restore | play <имя|N>
-# Переопределения: WI_D_ROOT, WI_REPO, WI_PYTHON. Токен: D/.wi_token (600) / WI_TOKEN.
+# Переопределения: WI_D_ROOT, WI_REPO, WI_PYTHON. Токены скрипт не читает и не хранит.
 set -uo pipefail
 
 WI_PYTHON="${WI_PYTHON:-python3}"
@@ -62,15 +62,6 @@ find_repo() {
         if [ -n "$c" ] && [ -f "$c/wine.py" ]; then printf '%s\n' "$c"; return 0; fi
     done
     return 1
-}
-
-load_token() {
-    if [ -n "${WI_TOKEN:-}" ]; then return 0; fi
-    if [ -n "$D_ROOT" ] && [ -f "$D_ROOT/.wi_token" ]; then
-        chmod 600 "$D_ROOT/.wi_token" 2>/dev/null || true
-        WI_TOKEN="$(tr -d '[:space:]' < "$D_ROOT/.wi_token")"
-        export WI_TOKEN
-    fi
 }
 
 cmd_disk() {
@@ -184,7 +175,6 @@ cmd_restore() {
     if [ -z "$D_ROOT" ] || [ ! -d "$STORE" ]; then
         warn "Хранилище на D не найдено (сначала save)"; return 1
     fi
-    load_token
     if [ -d "$STORE/repo" ]; then
         local inst="$HOME/wine-installer"
         if [ -e "$inst" ] && [ ! -L "$inst" ]; then
@@ -228,20 +218,6 @@ cmd_restore() {
         done < "$STORE/games.txt"
         log "игры слинкованы в $HOME/games"
     fi
-    if [ -n "${WI_TOKEN:-}" ] && [ -f "$WINE_DIR/settings.json" ] && command -v "$WI_PYTHON" >/dev/null 2>&1; then
-        "$WI_PYTHON" - "$WINE_DIR/settings.json" "$WI_TOKEN" <<'PY' 2>/dev/null || true
-import json, os, sys
-p, tok = sys.argv[1], sys.argv[2]
-try:
-    s = json.load(open(p, encoding="utf-8"))
-    if not s.get("gh_token"):
-        s["gh_token"] = tok
-        json.dump(s, open(p, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-        os.chmod(p, 0o600)
-except Exception:
-    pass
-PY
-    fi
     log "restore готов — запускай: $WI_PYTHON $HOME/wine-installer/wine.py"
 }
 
@@ -251,7 +227,6 @@ cmd_play() {
     cmd_restore || true
     local repo; repo="$(find_repo || true)"
     if [ -z "$repo" ]; then warn "лаунчер не найден"; return 1; fi
-    load_token
     log "запуск игры «$arg» через лаунчер"
     printf '%s\nexit\n' "$arg" | "$WI_PYTHON" "$repo/wine.py"
 }

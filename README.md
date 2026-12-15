@@ -246,9 +246,10 @@ Adrenaline — Sodium и другие моды), Wine для него не ну�
 Хранилище на D: `WI-STORE/repo`, `WI-STORE/portable`, `WI-STORE/prefix.tar.gz`,
 `WI-STORE/games.txt`. `restore` линкует лаунчер в `~/wine-installer`, копирует
 portable в `~/wine-portable`, распаковывает префиксы в home и линкует игры в
-`~/games`. Токен GitHub берётся из `D/.wi_token` (chmod 600) или переменной
-`WI_TOKEN` и подставляется в `settings.json` (ключ `gh_token`, chmod 600) — в
-коде и репозитории токенов нет. Пути: `WI_D_ROOT`, `WI_REPO`, `WI_PYTHON`.
+`~/games`. Токены скрипт не читает и не создаёт: файлы вида `D/.wi_token` и
+переменная `WI_TOKEN` игнорируются, в `settings.json` при `restore` ничего не
+подставляется (ключ `gh_token` по умолчанию пуст; в коде и репозитории токенов
+нет). Пути: `WI_D_ROOT`, `WI_REPO`, `WI_PYTHON`.
 `save` безопасен, когда лаунчер уже лежит в хранилище (`WI_REPO=WI-STORE/repo`
 или симлинк `~/wine-installer` после `restore`): источник не удаляется,
 копирование пропускается.
