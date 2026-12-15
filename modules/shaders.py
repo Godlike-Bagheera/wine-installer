@@ -306,6 +306,57 @@ def pick_target_mc():
     return best, (vers[0] if vers else None)
 
 
+def _collect_shader_targets():
+    """Скачанные версии Minecraft с папкой игры для каждой: Legacy (.minecraft
+    из find_minecraft_dirs) + инстансы Prism. Зеркалит логику сборок (modpacks),
+    поэтому шейдеры видят Prism-инстансы, которые find_minecraft_dirs не находит.
+    Возвращает список dict {id, mc, loader, game_dir, [prism]}."""
+    from modules.modpacks import detect_mc_versions, detect_prism_versions
+    targets, seen = [], set()
+    for v in detect_prism_versions():
+        gd = v.get("game_dir")
+        if gd is None:
+            continue
+        key = str(Path(gd).resolve())
+        if key in seen:
+            continue
+        seen.add(key)
+        v = dict(v)
+        v["game_dir"] = Path(gd)
+        targets.append(v)
+    for d in find_minecraft_dirs(limit=12):
+        for v in detect_mc_versions(d):
+            key = str(Path(d).resolve()) + "|" + v["id"]
+            if key in seen:
+                continue
+            seen.add(key)
+            v = dict(v)
+            v["game_dir"] = Path(d)
+            targets.append(v)
+    return targets
+
+
+def pick_shader_target():
+    """Выбор цели для шейдеров: скачанные версии (Legacy + Prism); если их
+    несколько — нумерованное меню (как в сборках fo), одна — авто. Если
+    скачанных версий нет — фолбэк на запущенную игру / последнюю .minecraft
+    (pick_target_mc). Возвращает (game_dir|None, version|None)."""
+    from modules.modpacks import pick_mc_version
+    targets = _collect_shader_targets()
+    if targets:
+        chosen = pick_mc_version(targets)
+        if chosen is None:
+            warn("Отменено.")
+            return None, None
+        gd = chosen.get("game_dir")
+        return (Path(gd) if gd else None), chosen.get("mc")
+    mc, version = pick_target_mc()
+    if mc is None:
+        err("Папка .minecraft не найдена.")
+        hint("Сначала установи Minecraft (optifine / fo / legacy) или запусти игру.")
+    return mc, version
+
+
 # ─────────────────────────────────────────────────────────────────────
 #  Каталог шейдеров: Modrinth API + офлайн
 # ─────────────────────────────────────────────────────────────────────
@@ -352,16 +403,48 @@ def fetch_modrinth_shaders(query="shader"):
     return packs
 
 
+def _norm_name(s):
+    """Нормализация имени пака для дедупликации (без регистра/пробелов/знаков)."""
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
 def build_shader_catalog():
-    """Онлайн (Modrinth) → при неудаче офлайн-каталог. [(name, meta), ...]."""
-    packs = fetch_modrinth_shaders()
-    if packs:
-        info(f"Modrinth: найдено {len(packs)} шейдер-паков.")
-        return [(p["name"], p) for p in packs]
-    warn("Modrinth API недоступен — включаю офлайн-каталог.")
-    return [(p["name"], {"name": p["name"], "downloads": 0, "desc": p["desc"],
-                         "urls": [p["url"]] + p["alt_urls"]})
-            for p in OFFLINE_SHADERS]
+    """Каталог паков: встроенный курируемый список (BSL, Complementary и др.
+    ГАРАНТИРОВАННО присутствуют) + свежие результаты Modrinth. Онлайн-ссылки
+    добавляются к курируемым пакам, новые паки дописываются. Дедуп по имени.
+    Возвращает [(name, meta), ...]; meta: {urls, downloads, desc}."""
+    online = fetch_modrinth_shaders()
+    catalog, seen = [], set()
+    for p in OFFLINE_SHADERS:
+        key = _norm_name(p["name"])
+        if key in seen:
+            continue
+        seen.add(key)
+        catalog.append((p["name"], {"name": p["name"], "downloads": 0,
+                                    "desc": p["desc"],
+                                    "urls": [p["url"]] + p["alt_urls"]}))
+    if online:
+        info(f"Modrinth: найдено {len(online)} шейдер-паков (дополняю каталог).")
+    else:
+        warn("Modrinth API недоступен — использую встроенный каталог (BSL и др.).")
+    for p in online:
+        key = _norm_name(p["name"])
+        if key in seen:
+            for nm, meta in catalog:
+                if _norm_name(nm) == key:
+                    urls, seen_u = [], set()
+                    for u in list(p.get("urls") or []) + list(meta.get("urls") or []):
+                        if u not in seen_u:
+                            seen_u.add(u)
+                            urls.append(u)
+                    meta["urls"] = urls
+                    if p.get("downloads"):
+                        meta["downloads"] = p["downloads"]
+                    break
+            continue
+        seen.add(key)
+        catalog.append((p["name"], p))
+    return catalog
 
 
 # ─────────────────────────────────────────────────────────────────────
@@ -645,7 +728,7 @@ def cmd_shaders(arg=""):
     """Команда shaders / шейдеры — интерактивная установка шейдер-пака.
 
     Аргументы:
-      shaders            — каталог (Modrinth + офлайн-список);
+      shaders            — выбор скачанной версии + каталог паков (BSL всегда);
       shaders <URL>      — установить пак по прямой ссылке (.zip).
     """
     arg = (arg or "").strip()
@@ -654,10 +737,8 @@ def cmd_shaders(arg=""):
         hint("Встроенная графика Intel: для стабильных FPS советую лёгкие паки:")
         for nm, ds in LOW_END_SHADERS:
             hint(f"  - {nm}: {ds}")
-    mc, version = pick_target_mc()
+    mc, version = pick_shader_target()
     if mc is None:
-        err("Папка .minecraft не найдена.")
-        hint("Сначала установи Minecraft (optifine / fo / legacy) или запусти игру.")
         return True
     vers = installed_mc_versions(mc)
     info(f"Игра: {CYAN}{mc}{RESET}")
