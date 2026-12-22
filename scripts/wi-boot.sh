@@ -127,6 +127,17 @@ cmd_save() {
             warn "не удалось упаковать префиксы в $STORE/prefix.tar.gz"
         fi
     fi
+    # qBittorrent: конфиг + снимки возобновления (fastresume) переживают сброс.
+    if [ -d "$HOME/.config/qBittorrent" ]; then
+        mkdir -p "$STORE/qbit"
+        rm -rf "$STORE/qbit/config"
+        cp -a "$HOME/.config/qBittorrent" "$STORE/qbit/config" && log "qBittorrent config сохранён"
+    fi
+    if [ -d "$HOME/.local/share/qBittorrent" ]; then
+        mkdir -p "$STORE/qbit"
+        rm -rf "$STORE/qbit/data"
+        cp -a "$HOME/.local/share/qBittorrent" "$STORE/qbit/data" && log "qBittorrent data сохранён"
+    fi
     {
         if [ -f "$WINE_DIR/history.json" ] && command -v "$WI_PYTHON" >/dev/null 2>&1; then
             "$WI_PYTHON" - "$WINE_DIR/history.json" <<'PY' 2>/dev/null || true
@@ -199,6 +210,16 @@ cmd_restore() {
         mkdir -p "$WINE_DIR"
         cp -a "$STORE/portable/." "$WINE_DIR/"
         log "portable возвращён в $WINE_DIR"
+    fi
+    if [ -d "$STORE/qbit/config" ]; then
+        mkdir -p "$HOME/.config/qBittorrent"
+        cp -a "$STORE/qbit/config/." "$HOME/.config/qBittorrent/"
+        log "qBittorrent config возвращён"
+    fi
+    if [ -d "$STORE/qbit/data" ]; then
+        mkdir -p "$HOME/.local/share/qBittorrent"
+        cp -a "$STORE/qbit/data/." "$HOME/.local/share/qBittorrent/"
+        log "qBittorrent data возвращён"
     fi
     if [ -f "$STORE/prefix.tar.gz" ]; then
         mkdir -p "$WINE_DIR"

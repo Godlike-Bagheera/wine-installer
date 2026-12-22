@@ -50,6 +50,11 @@ def _unique_name(stem):
 
 def stop_all_games():
     """Exit-guard: корректно останавливает все активные фоновые игры."""
+    try:
+        from modules import torrent_fix
+        torrent_fix.graceful_stop_tracked()
+    except Exception as e:
+        debug.dbg_exc(e, "stop_all_games/torrent")
     n = gamestate.stop_all(kill_after=5)
     if n:
         info(f"Остановлено активных игр: {n}")
@@ -316,6 +321,13 @@ def _find_native_launcher(name):
 
 def launch_native(path):
     """Запуск нативного Linux-приложения (без Wine) через общий механизм."""
+    if "qbittorrent" in path.name.lower():
+        try:
+            from modules import torrent_fix
+            torrent_fix.graceful_stop_tracked()
+            torrent_fix.selfheal("start")
+        except Exception as e:
+            debug.dbg_exc(e, "launch_native/torrent-selfheal")
     info(f"Движок: {BOLD}нативный Linux{RESET} (без Wine)")
     return launch(path, engine="native")
 

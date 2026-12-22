@@ -78,7 +78,15 @@ def _download_qbittorrent():
 def _launch_native(path):
     """Запуск через общий launcher: движок native, Wine не участвует."""
     from modules.launcher import launch
+    from modules import torrent_fix
     info("qBittorrent — нативный Linux-клиент: Wine не нужен и не скачивается")
+    # Самопочинка ПЕРЕД стартом: вежливо гасим зависший старый клиент,
+    # сбрасываем мёртвую привязку/прокси и лечим снимки возобновления.
+    try:
+        torrent_fix.graceful_stop_tracked()
+        torrent_fix.selfheal("start")
+    except Exception as e:
+        debug.dbg_exc(e, "torrent/selfheal")
     launch(path, engine="native")
     return True
 
