@@ -107,3 +107,4 @@ jobs:
           python tests/test_download_resume.py
           python tests/test_download_sha256.py
           python tests/test_wiboot_caches.py
+          python tests/test_torrent_fuzz.py
