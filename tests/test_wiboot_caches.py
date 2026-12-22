@@ -21,9 +21,12 @@ def check(n, c):
 
 
 tmp = Path(tempfile.mkdtemp(prefix="wiboot_caches_"))
-HOME = tmp / "home"; HOME.mkdir()
-D = tmp / "D"; D.mkdir()
-REPO = tmp / "repo"; REPO.mkdir()
+HOME = tmp / "home"
+HOME.mkdir()
+D = tmp / "D"
+D.mkdir()
+REPO = tmp / "repo"
+REPO.mkdir()
 (REPO / "wine.py").write_text("# stub\n")
 STORE = D / "WI-STORE"
 ROOTS = {"java": HOME / "java", "prism": HOME / "prism",
@@ -76,8 +79,10 @@ check("кэши целы после повтора",
 check("чужой файл не удалён (merge)", extra.exists())
 
 print("== 4. пустой fake-HOME + пустой D: поведение не меняется ==")
-H2 = tmp / "home2"; H2.mkdir()
-D2 = tmp / "D2"; D2.mkdir()
+H2 = tmp / "home2"
+H2.mkdir()
+D2 = tmp / "D2"
+D2.mkdir()
 r = run("save", home=H2, d=D2)
 check("пустой HOME: save rc=0", r.returncode == 0)
 r = run("restore", home=H2, d=D2)
