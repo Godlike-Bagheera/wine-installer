@@ -81,12 +81,16 @@ def cmd_debugreport():
         shutil.copy2(HISTORY_FILE, report_dir / "history.json")
     if LOG_DIR.exists():
         logs = sorted(LOG_DIR.glob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)
-        game_logs = [l for l in logs if l.name != "debug.log"][:5]
+        game_logs = [l for l in logs if l.name not in ("debug.log", "autofix_decisions.log")][:5]
         if game_logs:
             (report_dir / "game-logs").mkdir(exist_ok=True)
             for l in game_logs:
                 shutil.copy2(l, report_dir / "game-logs" / l.name)
             ok(f"{len(game_logs)} игровых логов")
+    decisions = LOG_DIR / "autofix_decisions.log"
+    if decisions.exists():
+        shutil.copy2(decisions, report_dir / "autofix_decisions.log")
+        ok("autofix_decisions.log")
     sysinfo = []
     sysinfo.append(f"Date: {time.strftime('%Y-%m-%d %H:%M:%S')}")
     sysinfo.append(f"Version: v{CURRENT_VERSION}")

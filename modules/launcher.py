@@ -785,6 +785,11 @@ def launch(path, engine=None, _winedbg=None):
     portable-архива, запускается НАПРЯМУЮ; раньше он попадал в `wine <файл>`
     и «открыться» не мог.
     """
+    try:
+        from modules.installer_preflight import maybe_preflight
+        maybe_preflight(path)
+    except Exception as e:
+        debug.dbg_exc(e, "launch/installer-preflight")
     suffix = path.suffix.lower()
     if engine is None and suffix not in SUPPORTED_EXT:
         if _is_elf_binary(path) or path.name == "AppRun":

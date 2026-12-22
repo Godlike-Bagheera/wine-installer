@@ -9,6 +9,7 @@
 """
 import re
 import json
+import time
 from pathlib import Path
 from modules import debug, state
 from modules.colors import ok, info, warn, fix, hint
@@ -19,6 +20,8 @@ GAMEFIXES_FILE = WINE_DIR / "gamefixes.json"
 
 # Inno Setup со скином ISSkin: и строка Wine import_dll, и сам диалог Inno.
 _INNO_ISSKIN_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*isskinu?\.dll", re.I)
+# Inno Setup репаки с botva2/isbass (скиновый мастер): verbs недоказаны — только hint.
+_INNO_BOTVA_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*(?:botva2|isbass)\.dll", re.I)
 
 # regex лога -> действие: verbs (winetricks) | dxvk_off | wine_alt.
 RULES = [
@@ -39,6 +42,9 @@ RULES = [
     (re.compile(r"mfc42\.dll", re.I),                           ("verbs", ["mfc42"])),
     # Inno Setup + скин ISSkin (репаки): isskin.dll требует нативный MFC42.
     (_INNO_ISSKIN_RX,                                           ("verbs", ["mfc42"])),
+    (re.compile(r"msvcp140\.dll|vcruntime140\.dll", re.I),      ("verbs", ["vcrun2015"])),
+    (re.compile(r"msvcr100\.dll", re.I),                        ("verbs", ["vcrun2010"])),
+    (re.compile(r"msvcr90\.dll", re.I),                         ("verbs", ["vcrun2008"])),
     (re.compile(r"riched20\.dll", re.I),                        ("verbs", ["riched20"])),
     (re.compile(r"vkCreateInstance|no suitable vulkan|dxvk fail|failed to create.*vulkan|vulkan.*not.*supported", re.I), ("dxvk_off",)),
     (re.compile(r"unhandled page fault|page fault on (read|write)", re.I), ("wine_alt",)),
@@ -167,6 +173,12 @@ def plan_from_log(log_path):
                 "В логе не хватает steam_api.dll/steam_api64.dll — введи: steamfix <игра> "
                 "(Goldberg скачается сам)")
             break
+    for ln in text.splitlines():
+        if _INNO_BOTVA_RX.search(ln):
+            plan["hints"].append(
+                "Установщик Inno Setup с botva2/isbass.dll (репак): скиновый мастер может не открыться — "
+                "запусти setup.exe /VERYSILENT /SUPPRESSMSGBOXES или распакуй репак innoextract")
+            break
     if inno_isskin_crash(text):
         plan["hints"].append(
             "Установщик Inno Setup со скином ISSkin: нужен MFC42 (winetricks mfc42). "
@@ -206,6 +218,22 @@ def _maybe_inno_silent(exe_path, log_path):
     warn("ISSkin-установщик: MFC42 доставить не удалось — следующий запуск тихий (/VERYSILENT).")
     hint("Не подойдёт тихая установка — распакуй репак innoextract и запускай игру напрямую.")
     return True
+
+
+def _log_decision(exe_path, plan):
+    """Журнал решений автофикса: append в LOG_DIR/autofix_decisions.log (для debugreport)."""
+    try:
+        from modules.config import LOG_DIR
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        silent = bool(get_fixes(exe_path).get("inno_silent"))
+        verbs = ",".join(plan.get("verbs", [])) or "-"
+        line = (f"[{stamp}] exe={exe_path} verbs={verbs} "
+                f"inno_silent={silent} hints={len(plan.get('hints', []))}\n")
+        with open(LOG_DIR / "autofix_decisions.log", "a", encoding="utf-8") as f:
+            f.write(line)
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/decision-log")
 
 
 def _has_fixes(plan):
@@ -410,6 +438,7 @@ def try_autofix(exe_path, log_path):
     _print_plan(plan)
     apply_plan(exe_path, plan)
     _maybe_inno_silent(exe_path, log_path)
+    _log_decision(exe_path, plan)
     try:
         from modules import launcher
         info("Перезапускаю игру с применёнными фиксами...")

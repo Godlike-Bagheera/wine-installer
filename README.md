@@ -302,6 +302,18 @@ qBittorrent лечится **сам при каждом старте** (кома
 `wi-boot.sh save/restore` дополнительно сохраняет конфиг и снимки qBittorrent
 на Диске D (`WI-STORE/qbit/{config,data}`) — они переживают сброс ПК.
 
+## Надёжность: preflight установщиков
+
+Перед первым запуском `.exe` с именем `setup*`/`install*`/`installer*` лаунчер
+заранее доставляет MFC42 (winetricks) — это класс репаков Inno Setup со скином
+ISSkin, где мастер падает на `isskin.dll`. Если MFC42 доставить не удалось
+(нет cabextract/сети), установщик помечается на тихую установку
+`/VERYSILENT /SUPPRESSMSGBOXES` — мастер со скином не создаётся. База знаний
+автофикса дополнена: `msvcp140/vcruntime140 → vcrun2015`, `msvcr100 → vcrun2010`,
+`msvcr90 → vcrun2008`; `botva2/isbass.dll` дают подсказку (без автоустановки —
+причина недоказана). Каждое решение автофикса пишется в
+`logs/autofix_decisions.log` и попадает в `debugreport`.
+
 ## Лицензия
 
 MIT — см. [LICENSE](LICENSE).
