@@ -351,7 +351,19 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
     debug.dbg(f"manual: {name}")
     if not silent:
         info(f"Пробую зеркало: {CYAN}{name}{RESET}")
-    existing = dest.stat().st_size if dest.exists() else 0
+    # Резюмируемая закачка: данные пишутся в <dest>.dlpart, а dest появляется
+    # только атомарным rename ЦЕЛОГО файла — оборванный запрос никогда не
+    # оставляет «готовый» на вид dest. <dest>.part остаётся текстовым
+    # маркером ожидаемого размера (контракт test_download_fixes).
+    part_data = Path(str(dest) + ".dlpart")
+    try:
+        if dest.exists() and not part_data.exists():
+            # Данные в самом dest (обрыв aria2c или старая схема закачки) —
+            # подхватываем их для Range-докачки: Range идёт от размера dest.
+            os.replace(dest, part_data)
+    except OSError as e:
+        debug.dbg_exc(e, "download/seed-dlpart")
+    existing = part_data.stat().st_size if part_data.exists() else 0
     hdr = {"User-Agent": "Mozilla/5.0"}
     # Ассет через api.github.com требует явный Accept (иначе вернётся JSON).
     if "/releases/assets/" in url and "api.github.com" in url:
@@ -371,11 +383,12 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
         r = open_checked(req, CONNECT_TIMEOUT)
     except urllib.error.HTTPError as e:
         if e.code == 416 and existing > 0:
-            # 416 = Range за пределами файла. Значит файл уже полный
-            # (или битый). Удаляем и пробуем с нуля без Range.
-            debug.dbg(f"416 на {name}, удаляю файл и начинаю с нуля")
+            # 416 = Range за пределами файла. Значит докачиваемый кусок уже
+            # не нужен (файл полный/битый/другой версии). Удаляем .dlpart
+            # и пробуем с нуля без Range.
+            debug.dbg(f"416 на {name}, удаляю .dlpart и начинаю с нуля")
             try:
-                dest.unlink()
+                part_data.unlink()
             except Exception as e:
                 debug.dbg_exc(e, "download")
             existing = 0
@@ -436,7 +449,7 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
         pass
 
     try:
-        with open(dest, mode) as f:
+        with open(part_data, mode) as f:
             while True:
                 try:
                     data = r.read(chunk)
@@ -492,18 +505,32 @@ def try_download_manual(name, url, dest, silent=False, headers=None):
                 warn(f"  Ответ оборвался: {downloaded/1024/1024:.1f} МБ из "
                      f"{(existing + expected_bytes)/1024/1024:.1f} МБ — пробую другое зеркало")
             return False
-        if not dest.exists() or dest.stat().st_size < 1024:
+        if not part_data.exists() or part_data.stat().st_size < 1024:
             return False
-        if _looks_html(dest):
+        if _looks_html(part_data):
             debug.dbg(f"manual: {name} отдало HTML-заглушку, отбраковываю", level="WARN")
             if not silent:
                 warn("  Зеркало отдало HTML-заглушку вместо файла — пробую другое")
             try:
-                dest.unlink()
+                part_data.unlink()
             except OSError:
                 pass
             return False
-        size = dest.stat().st_size
+        size = part_data.stat().st_size
+        # Сверка размера по stat (не только по счётчику цикла): обещанных
+        # Content-Length байт должно быть не меньше (сервер может прислать
+        # и больше — контракт test_mock_download_wine_prefix: CL приблизительный).
+        if expected_bytes and size < existing + expected_bytes:
+            debug.dbg(f"size-mismatch {name}: {size} < {existing + expected_bytes}",
+                      level="WARN")
+            return False
+        try:
+            os.replace(part_data, dest)   # атомарная публикация целого файла
+        except OSError as e:
+            debug.dbg_exc(e, f"rename/{name}")
+            if not silent:
+                err(f"  Не опубликовать файл: {e}")
+            return False
         try:
             if part_marker.exists():
                 part_marker.unlink()
@@ -603,6 +630,13 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
     # HTML-заглушка от прокси, лежащая в кэше, считалась бы успешной
     # закачкой и ломала установку на этапе распаковки.
     if _ok_file():
+        # Протухший .dlpart рядом с валидным dest — мусор прерванной попытки.
+        try:
+            stale = Path(str(dest) + ".dlpart")
+            if stale.exists():
+                stale.unlink()
+        except OSError:
+            pass
         if not silent:
             info(f"{label}: уже скачан ({dest.stat().st_size / 1024 / 1024:.1f} МБ)")
         return True
@@ -622,7 +656,9 @@ def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=Non
                 hint("Диагностика: netcheck. Проверь сеть или VPN и повтори.")
             return True
         return False
-    if get_aria2c_path() and min_size_mb >= 5 and (not dest.exists() or dest.stat().st_size == 0):
+    if (get_aria2c_path() and min_size_mb >= 5
+            and (not dest.exists() or dest.stat().st_size == 0)
+            and not Path(str(dest) + ".dlpart").exists()):
         name, url = mirrors_sorted[0]
         ok_head, size = head_check(url)
         if not ok_head:
