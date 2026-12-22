@@ -40,37 +40,45 @@ _PATCHES = (
 )
 
 
+# Байтовые версии free-ключей: правка идёт на байтах, чтобы НЕ-UTF-8 байты
+# в чужих строках (путь в cp1251/latin-1, бинарный мусор) не заменялись на
+# U+FFFD при перезаписи. Ключи и целевые значения — чистый ASCII.
+_FREE_KEYS_B = {k.encode("ascii"): v.encode("ascii") for k, v in _FREE_KEYS.items()}
+
+
 def sanitize_config(path=None):
-    """Строковый INI-редактор: свободные ключи [Preferences], прочее не трогаем.
+    """Байтовый INI-редактор: свободные ключи [Preferences], прочее не трогаем.
 
     Идемпотентно; пишет файл ТОЛЬКО при изменениях; возвращает список
     изменённых ключей. Отсутствующий конфиг — не ошибка (дефолты и так свободны).
+    Правка побайтовая: чужие строки сохраняются байт-в-байт даже если конфиг не
+    в UTF-8 (раньше decode("utf-8","replace") портил их на U+FFFD при перезаписи).
     """
     p = Path(path) if path is not None else CONFIG
     changed = []
     try:
         if not p.is_file():
             return changed
-        lines = p.read_bytes().decode("utf-8", "replace").splitlines(keepends=True)
+        lines = p.read_bytes().splitlines(keepends=True)
         section = None
         out = []
         for ln in lines:
             stripped = ln.strip()
-            if stripped.startswith("[") and stripped.endswith("]"):
+            if stripped.startswith(b"[") and stripped.endswith(b"]"):
                 section = stripped[1:-1]
                 out.append(ln)
                 continue
-            if section == "Preferences" and "=" in ln:
-                key, _, val = ln.partition("=")
+            if section == b"Preferences" and b"=" in ln:
+                key, _, val = ln.partition(b"=")
                 k = key.strip()
-                if k in _FREE_KEYS:
-                    eol = ln[len(ln.rstrip("\r\n")):]
-                    if val.rstrip("\r\n") != _FREE_KEYS[k]:
-                        ln = f"{key}={_FREE_KEYS[k]}{eol}"
-                        changed.append(k)
+                if k in _FREE_KEYS_B:
+                    eol = ln[len(ln.rstrip(b"\r\n")):]
+                    if val.rstrip(b"\r\n") != _FREE_KEYS_B[k]:
+                        ln = key + b"=" + _FREE_KEYS_B[k] + eol
+                        changed.append(k.decode("ascii"))
             out.append(ln)
         if changed:
-            p.write_bytes("".join(out).encode("utf-8"))
+            p.write_bytes(b"".join(out))
     except Exception as e:
         debug.dbg_exc(e, "torrent_fix/sanitize")
     return changed
