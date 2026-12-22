@@ -23,7 +23,7 @@ from pathlib import Path
 from modules import debug
 from modules.colors import ok, info, warn, err, hint
 from modules.config import WINE_DIR, WINE_PREFIX, make_github_mirrors
-from modules.download import download_file, open_checked
+from modules.download import download_file, open_checked, github_asset_sha256
 
 GOLDBERG_API = "https://api.github.com/repos/Detanup01/gbe_fork/releases/latest"
 GOLDBERG_PIN_URL = ("https://github.com/Detanup01/gbe_fork/releases/download/"
@@ -188,7 +188,11 @@ def download_goldberg():
     blobs = {}
     arc = GOLDBERG_DIR / "emu-win.7z"
     url = release_url()
-    if download_file(make_github_mirrors(url), arc, "Goldberg (gbe_fork)", min_size_mb=1):
+    # SHA-256 релизного ассета из GitHub API (digest). Best-effort: API
+    # недоступен -> None; тогда остаются 7z-сигнатура + PE-проверка DLL.
+    sha = github_asset_sha256(url)
+    if download_file(make_github_mirrors(url), arc, "Goldberg (gbe_fork)",
+                     min_size_mb=1, sha256=sha):
         try:
             data = arc.read_bytes()
             if data[:6] == _7Z_SIG:

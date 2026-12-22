@@ -395,7 +395,10 @@ def setup_prism():
     # блокирующих сетях Prism не скачивался вообще. Добавлены прокси-зеркала
     # (ghfast.top / ghproxy.net / ...), как для всех остальных загрузок.
     mirrors = make_github_mirrors(PRISM_URL) + [("GitHub (прямой)", PRISM_URL)]
-    if not download_file(mirrors, archive, "Prism Launcher", min_size_mb=3):
+    from modules.download import github_asset_sha256
+    _prism_sha = github_asset_sha256(PRISM_URL)
+    if not download_file(mirrors, archive, "Prism Launcher", min_size_mb=3,
+                         sha256=_prism_sha):
         err("Не удалось скачать Prism")
         return False
     PRISM_DIR.mkdir(parents=True, exist_ok=True)

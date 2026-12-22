@@ -87,17 +87,29 @@ def download_winetricks():
     info("Скачиваю winetricks...")
     for name, url in WINETRICKS_MIRRORS:
         debug.dbg(f"winetricks: {name}")
+        # Rolling-скрипт: хеш плавает, пиннинг невозможен. Защита от MITM:
+        # строгий HTTPS + это shell-скрипт, а не HTML-заглушка прокси.
+        if not url.startswith("https://"):
+            debug.dbg(f"winetricks: {name} не HTTPS — пропускаю")
+            continue
         try:
             from modules.download import open_checked
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
             r = open_checked(req, CONNECT_TIMEOUT)
             data = r.read()
             r.close()
-            if len(data) > MIN_WINETRICKS_SIZE:
-                WINETRICKS_BIN.write_bytes(data)
-                WINETRICKS_BIN.chmod(0o755)
+            head = data[:512].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
+            is_html = head.startswith((b"<!doctype html", b"<html", b"<head", b"<title"))
+            is_shell = data.lstrip()[:2] == b"#!" and b"winetricks" in data.lower()
+            if len(data) > MIN_WINETRICKS_SIZE and is_shell and not is_html:
+                tmp = WINETRICKS_BIN.with_name(WINETRICKS_BIN.name + ".tmp")
+                tmp.write_bytes(data)
+                tmp.chmod(0o755)
+                os.replace(tmp, WINETRICKS_BIN)
                 ok(f"winetricks ({len(data)//1024} КБ)")
                 return True
+            if len(data) > MIN_WINETRICKS_SIZE:
+                warn(f"winetricks: {name} отдало не shell-скрипт (HTML-заглушка?) — пропускаю")
         except Exception as e:
             debug.dbg_exc(e, f"download_winetricks/{name}")
     err("winetricks не скачался")

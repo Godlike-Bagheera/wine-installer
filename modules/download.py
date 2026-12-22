@@ -568,7 +568,16 @@ def _sha256_match(dest, expected):
         return False
 
 
-def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None):
+def download_file(mirrors, dest, label, min_size_mb=10, silent=False, sha256=None,
+                  require_sha256=False):
+    # Критичный бинарник без суммы — безопасный отказ: MITM-прокси не должен
+    # подсунуть исполняемый payload, который нечем сверить.
+    if require_sha256 and not sha256:
+        debug.dbg(f"download_file: {label} без sha256 (require) — отказ")
+        if not silent:
+            err(f"{label}: нет SHA-256 суммы — не качаю непроверенный файл")
+            hint("Обнови сумму/зеркало или повтори при живой сети.")
+        return False
     WINE_DIR.mkdir(parents=True, exist_ok=True)
     # Проверка свободного места заранее: понятная ошибка, а не срыв посреди
     # закачки/распаковки. best-effort: disk_usage недоступен — не блокируем.

@@ -697,6 +697,13 @@ def download_aria2c():
             if archive.exists() and archive.stat().st_size > MIN_ARIA2C_SIZE:
                 from modules.config import sha256_for
                 want = sha256_for(url)
+                if not want:
+                    warn(f"aria2c: нет закреплённого SHA-256 для {name} — пропускаю зеркало")
+                    try:
+                        archive.unlink()
+                    except OSError:
+                        pass
+                    continue
                 if want:
                     import hashlib
                     got = hashlib.sha256(archive.read_bytes()).hexdigest()

@@ -24,7 +24,7 @@ from modules.config import (
     UTORRENT_OWNER, UTORRENT_REPO, UTORRENT_TAG, UTORRENT_ASSET,
     UTORRENT_SHA256, UTORRENT_SIZE, make_github_mirrors,
 )
-from modules.download import download_file, open_checked
+from modules.download import download_file, open_checked, github_asset_sha256
 from modules.hash_utils import verify_sha256
 
 
@@ -62,8 +62,9 @@ def _download_qbittorrent():
     dest = TORRENT_DIR / QBITTORRENT_APPIMAGE
     info("Скачиваю портативный qBittorrent — официальный AppImage (~110 МБ)...")
     mirrors = make_github_mirrors(QBITTORRENT_URL) + [("GitHub (прямой)", QBITTORRENT_URL)]
+    sha = github_asset_sha256(QBITTORRENT_URL)
     if not download_file(mirrors, dest, "qBittorrent (AppImage)",
-                         min_size_mb=QBITTORRENT_MIN_SIZE_MB):
+                         min_size_mb=QBITTORRENT_MIN_SIZE_MB, sha256=sha):
         err("Портативный qBittorrent не скачался")
         hint("Поставь пакетом: sudo apt install qbittorrent (или пакет своего дистрибутива)")
         return None

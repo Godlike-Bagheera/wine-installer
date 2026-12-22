@@ -280,7 +280,10 @@ def apply_plan(exe_path, plan):
                 ok(f"Wine Staging уже есть: {WINE_ALT_BIN}")
             else:
                 info("Скачиваю Wine Staging (фоллбэк при page fault)...")
-                if download_file(WINE_ALT_MIRRORS, WINE_ALT_BIN, "Wine Staging", min_size_mb=50):
+                from modules.download import github_asset_sha256
+                _alt_sha = github_asset_sha256(WINE_ALT_MIRRORS[-1][1])
+                if download_file(WINE_ALT_MIRRORS, WINE_ALT_BIN, "Wine Staging",
+                                 min_size_mb=50, sha256=_alt_sha):
                     try:
                         WINE_ALT_BIN.chmod(0o755)
                     except OSError as e:

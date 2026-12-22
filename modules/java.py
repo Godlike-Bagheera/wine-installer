@@ -84,10 +84,16 @@ def install_portable_java(major=17):
             except OSError:
                 pass
             return False
-        if expected:
-            ok("SHA-256 JDK проверен")
+        if not expected:
+            err("JDK: нет SHA-256 суммы (.sha256.txt) — не принимаю непроверенный архив")
+            hint("Сумма не скачалась (сеть/прокси). Повтори позже: архив сохранён "
+                 "и будет сверен перед распаковкой.")
+            return False
+        ok("SHA-256 JDK проверен")
     except Exception as e:
         debug.dbg_exc(e, "install_portable_java/sha256")
+        err("JDK: проверка SHA-256 не удалась — не принимаю непроверенный архив")
+        return False
     info("Распаковываю...")
     try:
         net.safe_extract_tar(archive, JAVA_DIR)
