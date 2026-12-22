@@ -17,6 +17,9 @@ from modules.download import download_file
 
 GAMEFIXES_FILE = WINE_DIR / "gamefixes.json"
 
+# Inno Setup со скином ISSkin: и строка Wine import_dll, и сам диалог Inno.
+_INNO_ISSKIN_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*isskinu?\.dll", re.I)
+
 # regex лога -> действие: verbs (winetricks) | dxvk_off | wine_alt.
 RULES = [
     (re.compile(r"d3dx9_\d+\.dll", re.I),                       ("verbs", ["d3dx9"])),
@@ -34,6 +37,8 @@ RULES = [
     (re.compile(r"quartz\.dll", re.I),                          ("verbs", ["quartz"])),
     (re.compile(r"mfplat|mfreadwrite|mferror|media foundation", re.I), ("verbs", ["mf"])),
     (re.compile(r"mfc42\.dll", re.I),                           ("verbs", ["mfc42"])),
+    # Inno Setup + скин ISSkin (репаки): isskin.dll требует нативный MFC42.
+    (_INNO_ISSKIN_RX,                                           ("verbs", ["mfc42"])),
     (re.compile(r"riched20\.dll", re.I),                        ("verbs", ["riched20"])),
     (re.compile(r"vkCreateInstance|no suitable vulkan|dxvk fail|failed to create.*vulkan|vulkan.*not.*supported", re.I), ("dxvk_off",)),
     (re.compile(r"unhandled page fault|page fault on (read|write)", re.I), ("wine_alt",)),
@@ -162,7 +167,45 @@ def plan_from_log(log_path):
                 "В логе не хватает steam_api.dll/steam_api64.dll — введи: steamfix <игра> "
                 "(Goldberg скачается сам)")
             break
+    if inno_isskin_crash(text):
+        plan["hints"].append(
+            "Установщик Inno Setup со скином ISSkin: нужен MFC42 (winetricks mfc42). "
+            "Если cabextract/сеть недоступны — запусти setup.exe /VERYSILENT "
+            "/SUPPRESSMSGBOXES (мастер со скином не создаётся) или распакуй innoextract")
     return plan
+
+
+def inno_isskin_crash(text):
+    """Inno Setup со скином ISSkin не загрузил isskin.dll (нет нативного MFC42)."""
+    return bool(_INNO_ISSKIN_RX.search(text or ""))
+
+
+def _mfc42_installed(exe_path):
+    """Нативный mfc42.dll уже лежит в префиксе игры (winetricks сработал)."""
+    try:
+        from modules import prefix
+        win = Path(prefix.get_prefix_path(exe_path)) / "drive_c" / "windows"
+        return any((win / d / "mfc42.dll").exists() for d in ("syswow64", "system32"))
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/mfc42-check")
+        return False
+
+
+def _maybe_inno_silent(exe_path, log_path):
+    """ISSkin-установщик: MFC42 доставить не удалось (нет cabextract/сети) —
+    помечаем ТОЛЬКО этот exe на тихую установку: мастер со скином не
+    создаётся, isskin.dll не грузится. Игры пометку не получают."""
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/inno-silent-log")
+        return False
+    if not inno_isskin_crash(text) or _mfc42_installed(exe_path):
+        return False
+    set_fix(exe_path, "inno_silent", True)
+    warn("ISSkin-установщик: MFC42 доставить не удалось — следующий запуск тихий (/VERYSILENT).")
+    hint("Не подойдёт тихая установка — распакуй репак innoextract и запускай игру напрямую.")
+    return True
 
 
 def _has_fixes(plan):
@@ -366,6 +409,7 @@ def try_autofix(exe_path, log_path):
     fix(f"Автофикс по логу: {Path(log_path).name}")
     _print_plan(plan)
     apply_plan(exe_path, plan)
+    _maybe_inno_silent(exe_path, log_path)
     try:
         from modules import launcher
         info("Перезапускаю игру с применёнными фиксами...")

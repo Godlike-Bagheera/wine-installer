@@ -598,6 +598,13 @@ def _build_cmd(path, use_gm, wine_bin=None, allow_gamescope=True, allow_maxfps=T
     else:
         base_cmd = [wb, str(path)]
 
+    # ISSkin-установщик (Inno Setup): тихая установка пропускает мастер со
+    # скином, которому нужен недоступный MFC42. Пометка per-exe из autofix.
+    if suffix == ".exe":
+        from modules import autofix
+        if autofix.get_fixes(path).get("inno_silent"):
+            base_cmd += ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+
     if use_gm:
         base_cmd = ["gamemoderun"] + base_cmd
 
