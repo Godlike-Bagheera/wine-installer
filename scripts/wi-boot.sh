@@ -138,6 +138,23 @@ cmd_save() {
         rm -rf "$STORE/qbit/data"
         cp -a "$HOME/.local/share/qBittorrent" "$STORE/qbit/data" && log "qBittorrent data сохранён"
     fi
+    # Кэши закачек под HOME (вне WINE_DIR) — стираются сбросом ПК.
+    # Guards [ -d ]: пустой HOME не меняет поведение (контракт test_wiboot).
+    # Goldberg/aria2c/winetricks/torrent живут в WINE_DIR — уже в portable.
+    local _c _src
+    for _c in java prism tlauncher minecraft; do
+        case "$_c" in
+            java) _src="$HOME/java" ;;
+            prism) _src="$HOME/prism" ;;
+            tlauncher) _src="$HOME/.tlauncher" ;;
+            minecraft) _src="$HOME/.minecraft" ;;
+        esac
+        if [ -d "$_src" ]; then
+            mkdir -p "$STORE/cache"
+            rm -rf "$STORE/cache/$_c"
+            cp -a "$_src" "$STORE/cache/$_c" && log "кэш $_c сохранён"
+        fi
+    done
     {
         if [ -f "$WINE_DIR/history.json" ] && command -v "$WI_PYTHON" >/dev/null 2>&1; then
             "$WI_PYTHON" - "$WINE_DIR/history.json" <<'PY' 2>/dev/null || true
@@ -221,6 +238,20 @@ cmd_restore() {
         cp -a "$STORE/qbit/data/." "$HOME/.local/share/qBittorrent/"
         log "qBittorrent data возвращён"
     fi
+    # Кэши закачек: merge-копия (cp -a source/. target/), идемпотентно.
+    local _c _dst
+    for _c in java prism tlauncher minecraft; do
+        if [ -d "$STORE/cache/$_c" ]; then
+            case "$_c" in
+                java) _dst="$HOME/java" ;;
+                prism) _dst="$HOME/prism" ;;
+                tlauncher) _dst="$HOME/.tlauncher" ;;
+                minecraft) _dst="$HOME/.minecraft" ;;
+            esac
+            mkdir -p "$_dst"
+            cp -a "$STORE/cache/$_c/." "$_dst/" && log "кэш $_c возвращён"
+        fi
+    done
     if [ -f "$STORE/prefix.tar.gz" ]; then
         mkdir -p "$WINE_DIR"
         if tar -C "$WINE_DIR" -xzf "$STORE/prefix.tar.gz"; then

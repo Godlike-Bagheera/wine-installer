@@ -106,3 +106,4 @@ jobs:
           python tests/test_shaders_version_pick.py
           python tests/test_download_resume.py
           python tests/test_download_sha256.py
+          python tests/test_wiboot_caches.py
