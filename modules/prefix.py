@@ -14,6 +14,18 @@ from modules.config import (
 )
 
 def get_prefix_path(exe_path=None):
+    # exe уже лежит внутри бутылки (репак поставил игру в префикс
+    # установщика): запускаем в НЕЙ. Иначе игра получила бы пустой новый
+    # префикс без файлов игры и редистов — «установилась, но не запускается».
+    if exe_path is not None:
+        try:
+            rp = Path(exe_path).resolve()
+            for bottle in (WINE_PREFIX, *PREFIXES_DIR.glob("*")):
+                dc = bottle / "drive_c"
+                if dc.is_dir() and dc.resolve() in rp.parents:
+                    return bottle
+        except (OSError, RuntimeError):
+            pass
     # Флаг читаем из state (ставится settings.apply_settings из settings.json),
     # а не из константы config — иначе настройка не применялась бы без рестарта.
     if state.USE_PER_GAME_PREFIX and exe_path is not None:

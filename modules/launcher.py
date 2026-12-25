@@ -401,6 +401,8 @@ _SCAN_SKIP_DIRS = set(EXCLUDE_DIRS) | {
     "System Volume Information", "$RECYCLE.BIN", "$Recycle.Bin",
     "lost+found", "proc", "sys", "dev", "run", "boot", "etc", "usr",
     "var", "lib", "lib64", "sbin",
+    # drive_c/windows — системные exe Wine, не игры (скан drive_c бутылки).
+    "windows",
 }
 
 # Кэш результатов сканирования (список Path). Живёт в модуле до refresh=True.
@@ -441,7 +443,7 @@ def game_search_roots():
     /mnt, /media/$USER, /run/media/$USER. Дедуп по resolve(), только живые.
     """
     from modules import worlds
-    from modules.config import DESKTOP_DIRS
+    from modules.config import DESKTOP_DIRS, PREFIXES_DIR
     seen = set()
     roots = []
 
@@ -461,6 +463,14 @@ def game_search_roots():
 
     for p in PRIORITY_DIRS:
         add(p)
+    # Игры, установленные репаками в per-game бутылки: их drive_c не входит
+    # в PRIORITY_DIRS (там только общий префикс) — без них scan/find не
+    # видят установленную игру.
+    try:
+        for pref in PREFIXES_DIR.glob("*"):
+            add(pref / "drive_c")
+    except OSError:
+        pass
     desks = list(DESKTOP_DIRS)
     xdg = _xdg_desktop()
     if xdg is not None:
