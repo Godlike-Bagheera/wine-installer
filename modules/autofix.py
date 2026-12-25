@@ -48,6 +48,7 @@ RULES = [
     (re.compile(r"d3dcompiler_\d+\.dll", re.I),                 ("verbs", ["d3dcompiler_43", "d3dcompiler_47"])),
     (re.compile(r"msvcp140|vcruntime140|api-ms-win-crt", re.I), ("verbs", ["vcrun2019"])),
     (re.compile(r"msvcp120|msvcr120", re.I),                    ("verbs", ["vcrun2013"])),
+    (re.compile(r"msvcp110|msvcr110", re.I),                    ("verbs", ["vcrun2012"])),
     (re.compile(r"msvcp100|msvcr100", re.I),                    ("verbs", ["vcrun2010"])),
     (re.compile(r"xaudio2_\d+\.dll", re.I),                     ("verbs", ["xact"])),
     (re.compile(r"xinput(?:1_[34]|9_1_0)\.dll", re.I),           ("verbs", ["xinput"])),
@@ -62,6 +63,7 @@ RULES = [
     (re.compile(r"msvcp140\.dll|vcruntime140\.dll", re.I),      ("verbs", ["vcrun2015"])),
     (re.compile(r"msvcr100\.dll", re.I),                        ("verbs", ["vcrun2010"])),
     (re.compile(r"msvcr90\.dll", re.I),                         ("verbs", ["vcrun2008"])),
+    (re.compile(r"msvcp80|msvcr80", re.I),                      ("verbs", ["vcrun2005"])),
     (re.compile(r"riched20\.dll", re.I),                        ("verbs", ["riched20"])),
     (re.compile(r"vkCreateInstance|no suitable vulkan|dxvk fail|failed to create.*vulkan|vulkan.*not.*supported", re.I), ("dxvk_off",)),
     (re.compile(r"unhandled page fault|page fault on (read|write)", re.I), ("wine_alt",)),
@@ -311,6 +313,18 @@ def _has_fixes(plan):
                           or plan.get("dxvk_legacy")))
 
 
+def _install_verbs(verbs):
+    """VC++ 14.x: vcrun2019 покрывает 2015/2017 (один runtime 14.x).
+
+    Старый verb после нового падает («newer version already installed») и
+    роняет весь батч winetricks — msvcp140.dll не должен ставить оба.
+    """
+    out = list(verbs)
+    if "vcrun2019" in out:
+        out = [v for v in out if v not in ("vcrun2015", "vcrun2017")]
+    return out
+
+
 def apply_plan(exe_path, plan):
     """Сохраняет per-exe фиксы и применяет winetricks-verbs / Wine staging.
 
@@ -336,8 +350,9 @@ def apply_plan(exe_path, plan):
         try:
             from modules.winetricks import download_winetricks, install_via_winetricks
             if download_winetricks():
-                fix(f"Автофикс DLL: {', '.join(plan['verbs'])}")
-                install_via_winetricks(plan["verbs"], set(), exe_path=exe_path)
+                _verbs = _install_verbs(plan["verbs"])
+                fix(f"Автофикс DLL: {', '.join(_verbs)}")
+                install_via_winetricks(_verbs, set(), exe_path=exe_path)
             else:
                 warn("winetricks не скачан — DLL-фикс пропущен")
         except Exception as e:
@@ -497,6 +512,22 @@ def try_autofix(exe_path, log_path):
     for h in plan.get("hints", []):
         hint(h)
     if not _has_fixes(plan):
+        # Скиновый Inno (botva2/isbass, ISSkin без MFC42): verbs в плане нет
+        # (не доказаны), но тихая установка обходит скиновый мастер. Раньше
+        # такой лог давал только hint, и установщик навсегда оставался без
+        # /VERYSILENT. Один перезапуск; повтор ограничивает пометка inno_silent
+        # (как в фолбеке пустого лога), счётчик autofix_tries не растёт.
+        if key not in _retried and not get_fixes(exe_path).get("inno_silent"):
+            if _maybe_inno_silent(exe_path, log_path):
+                _retried.add(key)
+                _log_decision(exe_path, plan)
+                try:
+                    from modules import launcher
+                    info("Перезапускаю установщик тихо (без скинового мастера)...")
+                    launcher.launch(Path(exe_path))
+                    return True
+                except Exception as e:
+                    debug.dbg_exc(e, "autofix/inno-silent-relaunch")
         return False
     tries = _tries_count(exe_path)
     if tries >= AUTOFIX_MAX_TRIES:

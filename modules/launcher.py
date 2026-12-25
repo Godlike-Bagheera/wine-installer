@@ -1062,6 +1062,11 @@ def launch(path, engine=None, _winedbg=None):
         if getattr(state, "AUTOFIX_GAMES", False):
             try:
                 from modules import autofix
+                # Установщик со скином часто умирает за первые 2 с с пустым
+                # логом — тихий фолбек нужен и на раннем выходе, не только
+                # в _finalize_game (иначе /VERYSILENT никогда не включится).
+                if autofix.maybe_inno_empty_log_fallback(path, log_path):
+                    return
                 autofix.try_autofix(path, log_path)
             except Exception as e:
                 debug.dbg_exc(e, "launch/early-autofix")

@@ -111,6 +111,7 @@ jobs:
           python tests/test_torrent_fix_bytes.py
           python tests/test_repack_fixes.py
           python tests/test_repack_autofix.py
+          python tests/test_repack_chain.py
 
   coverage:
     runs-on: ubuntu-latest
