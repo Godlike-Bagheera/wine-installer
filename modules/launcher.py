@@ -723,6 +723,21 @@ def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
             try:
                 if autofix.maybe_inno_empty_log_fallback(path, log_path):
                     return
+                # Краш ПОЗЖЕ ранних 2 с с заглушенным логом (WINEDEBUG=-all):
+                # автофикс слеп — в логе нет err:-строк. Один повтор с логом
+                # Wine, как на раннем выходе; guard общий (_winedbg_retried).
+                # rc==0 не трогаем: быстрый успешный тихий установщик не
+                # должен запускаться повторно.
+                try:
+                    _logtxt = log_path.read_text(encoding="utf-8", errors="replace")
+                except Exception:
+                    _logtxt = ""
+                if (rc != 0 and not meaningful_log_lines(_logtxt)
+                        and str(path) not in _winedbg_retried):
+                    _winedbg_retried.add(str(path))
+                    warn("Лог заглушен WINEDEBUG=-all — один повтор с логом Wine (+seh,+loaddll).")
+                    launch(path, _winedbg="+seh,+loaddll")
+                    return
                 autofix.try_autofix(path, log_path)
             except Exception as e:
                 debug.dbg_exc(e, "_finalize_game/autofix")

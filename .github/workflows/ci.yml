@@ -112,6 +112,7 @@ jobs:
           python tests/test_repack_fixes.py
           python tests/test_repack_autofix.py
           python tests/test_repack_chain.py
+          python tests/test_late_crash_retry.py
 
   coverage:
     runs-on: ubuntu-latest
