@@ -27,6 +27,11 @@ def maybe_preflight(path):
         if autofix._mfc42_installed(p):
             return False
         autofix.set_fix(p, "mfc42_preflight", True)
+        if autofix.srep_repack(exe_path=p):
+            # SREP-репак (R.G. Mechanics): MFC42//VERYSILENT/innoextract не лечат.
+            warn("Установщик: репак с SREP-распаковщиком (R.G. Mechanics) — под Wine не ставится.")
+            hint(autofix.SREP_HINT)
+            return True
         info("Установщик: заранее доставляю MFC42 (Inno Setup со скином ISSkin)...")
         try:
             from modules import winetricks

@@ -22,6 +22,21 @@ GAMEFIXES_FILE = WINE_DIR / "gamefixes.json"
 _INNO_ISSKIN_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*isskinu?\.dll", re.I)
 # Inno Setup репаки с botva2/isbass (скиновый мастер): verbs недоказаны — только hint.
 _INNO_BOTVA_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*(?:botva2|isbass)\.dll", re.I)
+# SREP-репаки (R.G. Mechanics и др.): собственный распаковщик srep.inside/freearc,
+# не Inno/ISSkin. Под Wine не ставятся; innoextract их архивы не читает.
+_SREP_LOG_RX = re.compile(r"srep\.inside|srep\.exe|freearc|broken compressed data", re.I)
+_RG_MECHANICS_RX = re.compile(r"r\.?\s*g\.?\s*mechanics", re.I)
+SREP_HINT = ("Репак с SREP-распаковщиком (R.G. Mechanics и т.п.) под Wine не ставится: "
+             "ни MFC42, ни /VERYSILENT, ни innoextract не помогут. Возьми репак другого "
+             "класса (Inno Setup) или установи игру на Windows и перенеси готовую папку.")
+
+
+def srep_repack(exe_path=None, text=None):
+    """SREP-репак: по логу (srep.inside/freearc/broken compressed data) или
+    по пути игры (папка R.G. Mechanics). MFC42//VERYSILENT/innoextract не лечат."""
+    if text and _SREP_LOG_RX.search(text):
+        return True
+    return bool(exe_path and _RG_MECHANICS_RX.search(str(exe_path)))
 
 # regex лога -> действие: verbs (winetricks) | dxvk_off | wine_alt.
 RULES = [
@@ -184,6 +199,8 @@ def plan_from_log(log_path):
             "Установщик Inno Setup со скином ISSkin: нужен MFC42 (winetricks mfc42). "
             "Если cabextract/сеть недоступны — запусти setup.exe /VERYSILENT "
             "/SUPPRESSMSGBOXES (мастер со скином не создаётся) или распакуй innoextract")
+    if _SREP_LOG_RX.search(text):
+        plan["hints"].append(SREP_HINT)
     return plan
 
 
@@ -216,7 +233,10 @@ def _maybe_inno_silent(exe_path, log_path):
         return False
     set_fix(exe_path, "inno_silent", True)
     warn("ISSkin-установщик: MFC42 доставить не удалось — следующий запуск тихий (/VERYSILENT).")
-    hint("Не подойдёт тихая установка — распакуй репак innoextract и запускай игру напрямую.")
+    if srep_repack(exe_path, text):
+        hint(SREP_HINT)
+    else:
+        hint("Не подойдёт тихая установка — распакуй репак innoextract и запускай игру напрямую.")
     return True
 
 
