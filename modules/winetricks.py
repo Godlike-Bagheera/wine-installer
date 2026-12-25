@@ -116,10 +116,37 @@ def download_winetricks():
     return False
 
 
+_WINE_TOOLS = ("wine", "wineserver", "wineboot", "msiexec", "reg", "cabextract")
+
+
+def ensure_wine_tools():
+    """AppImage не кладёт wine/wineserver в PATH хоста: winetricks (host sh)
+    ищет wineserver рядом с $WINE или в PATH -> "wineserver not found!".
+    wrapper mmtrt диспетчеризует по имени симлинка (ARGV0), поэтому
+    BIN_DIR/<tool> -> wine.AppImage вызывает нужный бинарь без распаковки."""
+    if not (WINE_BIN.exists() and os.access(WINE_BIN, os.X_OK)):
+        return
+    try:
+        BIN_DIR.mkdir(parents=True, exist_ok=True)
+        for tool in _WINE_TOOLS:
+            link = BIN_DIR / tool
+            if link.is_symlink() or link.exists():
+                continue
+            link.symlink_to(WINE_BIN)
+    except OSError as e:
+        debug.dbg_exc(e, "winetricks/wine-tools")
+
+
 def run_winetricks(args, exe_path=None):
     env = get_wine_env(use_dxvk=False, exe_path=exe_path)
+    ensure_wine_tools()
+    wine_link = BIN_DIR / "wine"
+    env["WINE"] = str(wine_link) if wine_link.exists() else str(WINE_BIN)
+    wineserver_link = BIN_DIR / "wineserver"
+    if wineserver_link.exists():
+        env["WINESERVER"] = str(wineserver_link)
+    env["PATH"] = str(BIN_DIR) + os.pathsep + env.get("PATH", "")
     if WINETRICKS_BIN.exists() and os.access(WINETRICKS_BIN, os.X_OK):
-        env["WINE"] = str(WINE_BIN)
         return subprocess.Popen(
             [str(WINETRICKS_BIN)] + args, env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
