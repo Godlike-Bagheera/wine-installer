@@ -20,6 +20,8 @@ GAMEFIXES_FILE = WINE_DIR / "gamefixes.json"
 
 # Inno Setup со скином ISSkin: и строка Wine import_dll, и сам диалог Inno.
 _INNO_ISSKIN_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*isskinu?\.dll", re.I)
+# Любой скиновый мастер Inno (ISSkin/botva2/isbass): тихая установка обходит скин.
+_INNO_SKIN_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*(?:isskinu?|botva2|isbass)\.dll", re.I)
 # Inno Setup репаки с botva2/isbass (скиновый мастер): verbs недоказаны — только hint.
 _INNO_BOTVA_RX = re.compile(r"(?:import_dll|cannot import dll)[^\n]*(?:botva2|isbass)\.dll", re.I)
 # SREP-репаки (R.G. Mechanics и др.): собственный распаковщик srep.inside/freearc,
@@ -209,6 +211,50 @@ def inno_isskin_crash(text):
     return bool(_INNO_ISSKIN_RX.search(text or ""))
 
 
+def is_inno_setup(exe_path):
+    """Inno Setup по маркеру в теле exe, а не по имени setup.exe: установщики
+    других движков (NSIS/Steam) не получают тихих Inno-аргументов. Маркер
+    'Inno Setup Setup Data' — ANSI в overlay-заголовке, версия — UTF-16 в ресурсах."""
+    try:
+        with open(exe_path, "rb") as f:
+            blob = f.read(8 * 1024 * 1024)
+        return b"Inno Setup" in blob or "Inno Setup".encode("utf-16-le") in blob
+    except OSError:
+        return False
+
+
+def maybe_inno_empty_log_fallback(exe_path, log_path):
+    """Inno-установщик умер с пустым/шумовым логом (скин не оставил строк):
+    один тихий перезапуск (/VERYSILENT) — мастер со скином не создаётся.
+    Пометка inno_silent сама ограничивает повтор: при следующем падении
+    перезапуска уже нет, разбор идёт по логу тихой установки."""
+    try:
+        p = Path(exe_path)
+        if p.suffix.lower() != ".exe" or not is_inno_setup(p):
+            return False
+        if get_fixes(p).get("inno_silent"):
+            return False
+        key = _key(p)
+        if key in _retried:
+            return False
+        try:
+            text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        from modules import launcher
+        if launcher.meaningful_log_lines(text):
+            return False
+        _retried.add(key)
+        set_fix(p, "inno_silent", True)
+        warn("Inno-установщик упал с пустым логом — пробую тихую установку (/VERYSILENT).")
+        info("Перезапускаю установщик тихо...")
+        launcher.launch(p)
+        return True
+    except Exception as e:
+        debug.dbg_exc(e, "autofix/inno-empty-log")
+        return False
+
+
 def _mfc42_installed(exe_path):
     """Нативный mfc42.dll уже лежит в префиксе игры (winetricks сработал)."""
     try:
@@ -221,18 +267,20 @@ def _mfc42_installed(exe_path):
 
 
 def _maybe_inno_silent(exe_path, log_path):
-    """ISSkin-установщик: MFC42 доставить не удалось (нет cabextract/сети) —
-    помечаем ТОЛЬКО этот exe на тихую установку: мастер со скином не
-    создаётся, isskin.dll не грузится. Игры пометку не получают."""
+    """Скиновый установщик Inno (ISSkin/botva2/isbass) упал — помечаем ТОЛЬКО
+    этот exe на тихую установку: мастер со скином не создаётся, скиновая dll
+    не грузится. Игры пометку не получают."""
     try:
         text = Path(log_path).read_text(encoding="utf-8", errors="replace")
     except Exception as e:
         debug.dbg_exc(e, "autofix/inno-silent-log")
         return False
-    if not inno_isskin_crash(text) or _mfc42_installed(exe_path):
+    if not _INNO_SKIN_RX.search(text or ""):
+        return False
+    if _INNO_ISSKIN_RX.search(text) and _mfc42_installed(exe_path):
         return False
     set_fix(exe_path, "inno_silent", True)
-    warn("ISSkin-установщик: MFC42 доставить не удалось — следующий запуск тихий (/VERYSILENT).")
+    warn("Скиновый мастер Inno упал — следующий запуск тихий (/VERYSILENT).")
     if srep_repack(exe_path, text):
         hint(SREP_HINT)
     else:

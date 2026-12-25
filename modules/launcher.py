@@ -615,7 +615,11 @@ def _build_cmd(path, use_gm, wine_bin=None, allow_gamescope=True, allow_maxfps=T
     if suffix == ".exe":
         from modules import autofix
         if autofix.get_fixes(path).get("inno_silent"):
-            base_cmd += ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+            if autofix._mfc42_installed(path):
+                # MFC42 доставлен поздним фиксом — скиновый мастер снова рабочий.
+                autofix.set_fix(path, "inno_silent", False)
+            else:
+                base_cmd += ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 
     if use_gm:
         base_cmd = ["gamemoderun"] + base_cmd
@@ -717,6 +721,8 @@ def _finalize_game(path, name, log_path, start_time, rc, missing_pkgs):
             return
         if getattr(state, "AUTOFIX_GAMES", False):
             try:
+                if autofix.maybe_inno_empty_log_fallback(path, log_path):
+                    return
                 autofix.try_autofix(path, log_path)
             except Exception as e:
                 debug.dbg_exc(e, "_finalize_game/autofix")
