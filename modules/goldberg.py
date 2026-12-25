@@ -446,8 +446,50 @@ def detect_appid(game_dir, exe=None):
     return "480"
 
 
+def _steam_dll_dirs(game_dir):
+    """Подкаталоги с steam_api(64).dll: у UE-игр DLL лежит в Binaries/Win64,
+    а не рядом с exe-заглушкой в корне (эмуляторы USNA/online-fix — там же).
+    Без замены в этих каталогах игра грузит старый эмулятор, а не Goldberg."""
+    base = Path(game_dir)
+    dirs = set()
+    for p, _depth in _walk_game_files(base):
+        if p.name.lower() in _DLLS and p.parent != base:
+            dirs.add(p.parent)
+    return sorted(dirs)
+
+
+def _install_dlls_into(target, dlls):
+    copied = 0
+    for name, src in sorted(dlls.items()):
+        dest = target / name
+        backup = target / (name + ".steam_orig")
+        try:
+            if dest.exists() and not backup.exists():
+                dest.rename(backup)
+                info(f"Оригинал {name} сохранён как {backup.name}")
+            shutil.copy2(src, dest)
+            copied += 1
+        except OSError as e:
+            warn(f"Не скопировать {name}: {e}")
+    return copied
+
+
+def _write_appid(target, appid):
+    try:
+        (target / "steam_appid.txt").write_text(appid + "\n", encoding="utf-8")
+        ss = target / "steam_settings"
+        ss.mkdir(parents=True, exist_ok=True)
+        (ss / "steam_appid.txt").write_text(appid + "\n", encoding="utf-8")
+        (ss / "configs.main.ini").write_text(
+            f"[general]\nappid={appid}\noffline=1\n", encoding="utf-8")
+    except OSError as e:
+        debug.dbg_exc(e, "goldberg/appid")
+
+
 def install_for_exe(exe_path, appid=None):
     """Ставит Goldberg рядом с .exe: DLL + бэкап оригиналов + steam_appid.txt.
+    Также заменяет steam_api*.dll в подкаталогах дерева игры (Binaries/Win64
+    и т.п.) — иначе игра с exe-заглушкой в корне грузит старый эмулятор (USNA).
 
     Возвращает число скопированных DLL (0 — если Goldberg не скачался).
     Полностью автоматически: ничего вручную скачивать не нужно.
@@ -459,27 +501,14 @@ def install_for_exe(exe_path, appid=None):
         return 0
     if appid is None:
         appid = detect_appid(game, exe)
+    targets = [game] + _steam_dll_dirs(game)
     copied = 0
-    for name, src in sorted(dlls.items()):
-        dest = game / name
-        backup = game / (name + ".steam_orig")
-        try:
-            if dest.exists() and not backup.exists():
-                dest.rename(backup)
-                info(f"Оригинал {name} сохранён как {backup.name}")
-            shutil.copy2(src, dest)
-            copied += 1
-        except OSError as e:
-            warn(f"Не скопировать {name}: {e}")
-    try:
-        (game / "steam_appid.txt").write_text(appid + "\n", encoding="utf-8")
-        ss = game / "steam_settings"
-        ss.mkdir(parents=True, exist_ok=True)
-        (ss / "steam_appid.txt").write_text(appid + "\n", encoding="utf-8")
-        (ss / "configs.main.ini").write_text(
-            f"[general]\nappid={appid}\noffline=1\n", encoding="utf-8")
-    except OSError as e:
-        debug.dbg_exc(e, "goldberg/appid")
+    for target in targets:
+        copied += _install_dlls_into(target, dlls)
+        _write_appid(target, appid)
+    if len(targets) > 1:
+        info(f"steam_api заменён и в подкаталогах: {len(targets) - 1} "
+             "(DLL вне корня игры — USNA/online-fix/UE-структура)")
     return copied
 
 
