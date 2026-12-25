@@ -110,6 +110,7 @@ jobs:
           python tests/test_torrent_fuzz.py
           python tests/test_torrent_fix_bytes.py
           python tests/test_repack_fixes.py
+          python tests/test_repack_autofix.py
 
   coverage:
     runs-on: ubuntu-latest

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """База знаний установщиков: новые VC++ verbs, botva2/isbass-hint без verbs,
-preflight MFC42 (неудача winetricks -> inno_silent), журнал решений автофикса."""
+preflight MFC42 (неудача winetricks -> inno_silent, ретрай до 3 попыток),
+журнал решений автофикса."""
 import os
 import sys
 import tempfile
@@ -58,7 +59,7 @@ pl = plan_for("wine: ok\nframe 1\nframe 2\n")
 check("healthy: verbs пусты", pl["verbs"] == [])
 check("healthy: hints пусты", pl["hints"] == [])
 
-print("== 4. preflight: неудача winetricks -> inno_silent, один раз ==")
+print("== 4. preflight: неудача winetricks -> inno_silent, ретрай до 3 попыток ==")
 exe = tmp / "setup_game.exe"
 exe.write_bytes(b"MZ")
 with mock.patch.object(autofix, "_mfc42_installed", return_value=False), \
@@ -69,10 +70,20 @@ check("preflight отработал", r is True)
 check("winetricks mfc42 пробовали", iw.called and iw.call_args.args[0] == ["mfc42"])
 check("неудача -> inno_silent", autofix.get_fixes(exe).get("inno_silent") is True)
 check("флаг mfc42_preflight", autofix.get_fixes(exe).get("mfc42_preflight") is True)
-with mock.patch.object(winetricks, "download_winetricks") as dw2, \
-     mock.patch.object(winetricks, "install_via_winetricks") as iw2:
+with mock.patch.object(autofix, "_mfc42_installed", return_value=False), \
+     mock.patch.object(winetricks, "download_winetricks", return_value=True), \
+     mock.patch.object(winetricks, "install_via_winetricks", return_value=False) as iw2:
     r2 = installer_preflight.maybe_preflight(exe)
-check("повтор не повторяет winetricks", r2 is False and not dw2.called and not iw2.called)
+check("второй запуск ретраит winetricks (средовой сбой не навсегда)", r2 is True and iw2.called)
+with mock.patch.object(autofix, "_mfc42_installed", return_value=False), \
+     mock.patch.object(winetricks, "download_winetricks", return_value=True), \
+     mock.patch.object(winetricks, "install_via_winetricks", return_value=False) as iw3:
+    r3 = installer_preflight.maybe_preflight(exe)
+check("третья попытка тоже ретраит", r3 is True and iw3.called)
+with mock.patch.object(winetricks, "download_winetricks") as dw4, \
+     mock.patch.object(winetricks, "install_via_winetricks") as iw4:
+    r4 = installer_preflight.maybe_preflight(exe)
+check("после 3 попыток winetricks больше не дёргаем", r4 is False and not dw4.called and not iw4.called)
 game = tmp / "game.exe"
 game.write_bytes(b"MZ")
 check("обычная игра не трогается", installer_preflight.maybe_preflight(game) is False)
